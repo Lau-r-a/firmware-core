@@ -613,7 +613,10 @@ public:
     return o._snackbar_refresh_deadline_ms;
   }
   static GoSettings &settings(Orchestrator &o) { return o._settings; }
-  static void set_last_measurement_ms(Orchestrator &o, uint32_t v) { o._last_measurement_ms = v; }
+  static void set_last_measurement_ms(Orchestrator &o, uint32_t v) {
+    o._last_measurement_ms = v;
+    o._last_pm_measurement_ms = v; // Fork: equal intervals share one baseline.
+  }
 
   // Direct method access
   static bool is_gps_active(const Orchestrator &o) { return o.is_gps_active(); }
@@ -4617,6 +4620,7 @@ TEST_CASE("on_sensor_data: route point includes battery percentage from latest p
 TEST_CASE("on_sensor_data: does not append route point when not tracking",
           "[Orchestrator][events]") {
   TestFixture f;
+  f.settings.adaptive.offline_log = 0; // Fork: offline logging records without tracking.
   auto orch = f.make_orchestrator();
 
   MeasuresAGo data{};
@@ -9357,6 +9361,7 @@ TEST_CASE("Stationary ends tracking and returning to Portable leaves it idle",
   CAPTURE(paused, gps_mode);
   TestFixture f;
   f.settings.gps_mode = gps_mode;
+  f.settings.adaptive.offline_log = 0; // Fork: isolate user tracking from offline logging.
   auto orch = f.make_orchestrator();
   CP2_ALLOW_CONFIG_WRITES(f);
   A::unlock(orch);
@@ -12315,6 +12320,7 @@ TEST_CASE("Energy Saving transitions save the mode and stop tracking before char
       CAPTURE(mode, paused);
       TestFixture f;
       f.settings.gps_mode = GpsMode::AlwaysOn;
+      f.settings.adaptive.offline_log = 0; // Fork: isolate user tracking from offline logging.
       auto orch = f.make_orchestrator();
       CP2_ALLOW_CONFIG_WRITES(f);
       test_spy::wifi_has_saved_networks = true;

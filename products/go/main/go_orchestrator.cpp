@@ -317,7 +317,13 @@ void Orchestrator::init(WakeCause cause, const BootHandoff &handoff) {
   }
 
   uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
+  // Boot: adopt the schedule without touching PM power (boot owns warmup).
+  _adaptive.configure(adaptive_context());
+  _applied_pm_interval_ms = pm_interval_ms();
+  _applied_other_interval_ms = other_interval_ms();
+  apply_motion_monitoring();
   _last_measurement_ms = now;
+  _last_pm_measurement_ms = now;
   _last_bms_poll_ms = now;
   _last_bms_status_poll_ms = now;
   _last_ext_wdt_ms = now;
@@ -432,13 +438,19 @@ uint32_t Orchestrator::compute_queue_timeout_ms() const {
   // values stay frozen and are rebased to "now" on resume so the next
   // deadline lands a full interval into the future, not back-to-back to
   // catch up on missed cycles.
-  uint32_t interval_ms = static_cast<uint32_t>(_settings.active_measure_interval_seconds()) * 1000;
+  const uint32_t pm_interval = pm_interval_ms();
+  const uint32_t other_interval = other_interval_ms();
   if (!_provisioning_sensitive_services_paused) {
-    // Sensor timer deadline
-    if (!_measurement_pending && _pm_state == PmState::Ready) {
-      uint32_t deadline = _last_measurement_ms + interval_ms;
-      uint32_t remaining = deadline - now;
-      next = std::min(next, remaining);
+    // Sensor timer deadlines. With equal group intervals this is the single
+    // stock timer, gated on PM readiness. A split schedule also wakes for the
+    // other group while PM sleeps.
+    if (!_measurement_pending) {
+      if (_pm_state == PmState::Ready) {
+        next = std::min(next, (_last_pm_measurement_ms + pm_interval) - now);
+        next = std::min(next, (_last_measurement_ms + other_interval) - now);
+      } else if (split_schedule()) {
+        next = std::min(next, (_last_measurement_ms + other_interval) - now);
+      }
     }
 
     // BMS full-telemetry deadline
@@ -460,10 +472,10 @@ uint32_t Orchestrator::compute_queue_timeout_ms() const {
   // PM pre-wake deadline (not Offline, interval above threshold, sensor
   // asleep, not in the sensitive-services pause).
   bool pm_sleep_eligible =
-      _mode != OperatingMode::Offline && _svc.power_service.should_sleep_pm_sensor(interval_ms);
+      _mode != OperatingMode::Offline && _svc.power_service.should_sleep_pm_sensor(pm_interval);
   if (pm_sleep_eligible && _pm_state == PmState::Asleep &&
       !_provisioning_sensitive_services_paused) {
-    uint32_t measure_deadline = _last_measurement_ms + interval_ms;
+    uint32_t measure_deadline = _last_pm_measurement_ms + pm_interval;
     uint32_t prepare_deadline = measure_deadline - CONFIG_SENSOR_WARMUP_DURATION_MS;
     uint32_t pm_remaining = prepare_deadline - now;
     next = std::min(next, pm_remaining);
@@ -538,7 +550,7 @@ uint32_t Orchestrator::compute_queue_timeout_ms() const {
 void Orchestrator::check_timers() {
   uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
 
-  uint32_t interval = static_cast<uint32_t>(_settings.active_measure_interval_seconds()) * 1000;
+  const uint32_t interval = pm_interval_ms();
 
   // The following timers are all skipped while sensitive services are
   // paused (Provisioning / ProvisioningConfirm).  Skipping the firing
@@ -550,7 +562,7 @@ void Orchestrator::check_timers() {
     bool pm_sleep_eligible =
         _mode != OperatingMode::Offline && _svc.power_service.should_sleep_pm_sensor(interval);
     if (pm_sleep_eligible && _pm_state == PmState::Asleep) {
-      uint32_t measure_deadline = _last_measurement_ms + interval;
+      uint32_t measure_deadline = _last_pm_measurement_ms + interval;
       uint32_t prepare_deadline = measure_deadline - CONFIG_SENSOR_WARMUP_DURATION_MS;
       if ((now - prepare_deadline) < MAX_REASONABLE_TIMEOUT_MS) {
         AG_LOGI(TAG, "PM pre-wake: powering on and requesting prepare");
@@ -558,12 +570,22 @@ void Orchestrator::check_timers() {
       }
     }
 
-    // --- Sensor timer (single) ---
-    if ((now - _last_measurement_ms) >= interval && !_measurement_pending &&
-        _pm_state == PmState::Ready) {
-      start_measurement(MeasurementOrigin::Scheduled);
-      _last_measurement_ms = now;
+    // --- Sensor timers (combined, or per group when intervals differ) ---
+    if (!_measurement_pending) {
+      const SensorGroup due = due_scheduled_groups(now);
+      if (due != SensorGroup::None) {
+        if (has_group(due, SensorGroup::PM)) {
+          _last_pm_measurement_ms = now;
+        }
+        if (has_group(due, SensorGroup::Other)) {
+          _last_measurement_ms = now;
+        }
+        start_measurement(MeasurementOrigin::Scheduled, due | SensorGroup::TvocNox);
+      }
     }
+
+    // --- Fork: automatic Portable/Stationary switching ---
+    check_auto_mode(now);
 
     // --- BMS full telemetry timer ---
     if ((now - _last_bms_poll_ms) >= BMS_POLL_INTERVAL_MS) {
@@ -715,17 +737,20 @@ void Orchestrator::on_inactivity_timeout() {
 }
 
 void Orchestrator::reschedule_sensor_timer(const GoSettings &previous_settings) {
-  if (previous_settings.active_measure_interval_seconds() ==
-      _settings.active_measure_interval_seconds()) {
-    return;
-  }
-  _last_measurement_ms = static_cast<uint32_t>(RTOS::get_time_ms());
+  // Compare against the schedule the previous settings produced. Settings
+  // changes restart the baselines like the stock single timer; an unchanged
+  // effective schedule leaves baselines and PM power untouched.
+  AdaptiveContext previous;
+  previous.settings = previous_settings.adaptive;
+  previous.base_interval_s = previous_settings.active_measure_interval_seconds();
+  previous.mode = previous_settings.operating_mode;
+  _applied_pm_interval_ms = _adaptive.interval_ms(ScheduledGroup::Pm, previous);
+  _applied_other_interval_ms = _adaptive.interval_ms(ScheduledGroup::Other, previous);
+  refresh_adaptive_context(/*reset_baselines=*/true);
+}
 
-  // Reconcile PM state with the new interval.
-  uint32_t new_interval_ms =
-      static_cast<uint32_t>(_settings.active_measure_interval_seconds()) * 1000;
-  if (_mode != OperatingMode::Offline &&
-      _svc.power_service.should_sleep_pm_sensor(new_interval_ms)) {
+void Orchestrator::reconcile_pm_power() {
+  if (_mode != OperatingMode::Offline && _svc.power_service.should_sleep_pm_sensor(pm_interval_ms())) {
     if (!_measurement_pending && !_refresh_pending && !_periph.active &&
         _pm_state == PmState::Ready) {
       _svc.sensor_producer.request_pm_sleep();
@@ -739,6 +764,234 @@ void Orchestrator::reschedule_sensor_timer(const GoSettings &previous_settings) 
 }
 
 // ---------------------------------------------------------------------------
+// Fork: adaptive power
+// ---------------------------------------------------------------------------
+
+AdaptiveContext Orchestrator::adaptive_context() const {
+  AdaptiveContext ctx;
+  ctx.settings = _settings.adaptive;
+  ctx.base_interval_s = _settings.active_measure_interval_seconds();
+  ctx.mode = _mode;
+  return ctx;
+}
+
+uint32_t Orchestrator::pm_interval_ms() const {
+  return _adaptive.interval_ms(ScheduledGroup::Pm, adaptive_context());
+}
+
+uint32_t Orchestrator::other_interval_ms() const {
+  return _adaptive.interval_ms(ScheduledGroup::Other, adaptive_context());
+}
+
+void Orchestrator::refresh_adaptive_context(bool reset_baselines) {
+  const AdaptiveContext ctx = adaptive_context();
+  const bool motion_was_on = _adaptive.context().settings.motion != 0 && _adaptive.adaptive_mode();
+  const uint32_t still_after_was = static_cast<uint32_t>(_adaptive.context().settings.still_after_s);
+  const bool gps_was_active = is_gps_active();
+  _adaptive.configure(ctx);
+  const bool motion_on = _adaptive.context().settings.motion != 0 && _adaptive.adaptive_mode();
+  if (motion_on != motion_was_on ||
+      (motion_on && still_after_was != static_cast<uint32_t>(ctx.settings.still_after_s))) {
+    apply_motion_monitoring();
+  }
+  apply_adaptive_intervals(reset_baselines);
+  sync_gps_activity(gps_was_active);
+}
+
+void Orchestrator::apply_adaptive_intervals(bool reset_baselines) {
+  const uint32_t pm_ms = pm_interval_ms();
+  const uint32_t other_ms = other_interval_ms();
+  if (pm_ms == _applied_pm_interval_ms && other_ms == _applied_other_interval_ms) {
+    return;
+  }
+  AG_LOGI(TAG, "schedule: pm=%" PRIu32 " ms other=%" PRIu32 " ms%s", pm_ms, other_ms,
+          reset_baselines ? " (baselines reset)" : "");
+  _applied_pm_interval_ms = pm_ms;
+  _applied_other_interval_ms = other_ms;
+  if (reset_baselines) {
+    const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
+    _last_measurement_ms = now;
+    _last_pm_measurement_ms = now;
+  } else if (!split_schedule()) {
+    // Equal intervals share one baseline so readings stay combined.
+    _last_pm_measurement_ms = _last_measurement_ms =
+        std::max<uint32_t>(_last_measurement_ms, _last_pm_measurement_ms);
+  }
+  reconcile_pm_power();
+}
+
+SensorGroup Orchestrator::due_scheduled_groups(uint32_t now) const {
+  const bool pm_ready = _pm_state == PmState::Ready;
+  if (!split_schedule()) {
+    // Stock behavior: one combined read once PM is ready.
+    const bool due = (now - _last_measurement_ms) >= other_interval_ms() ||
+                     (now - _last_pm_measurement_ms) >= pm_interval_ms();
+    return due && pm_ready ? (SensorGroup::PM | SensorGroup::Other) : SensorGroup::None;
+  }
+  const bool pm_due = (now - _last_pm_measurement_ms) >= pm_interval_ms();
+  const bool other_due = (now - _last_measurement_ms) >= other_interval_ms();
+  const bool other_starving = (now - _last_measurement_ms) >= 2u * other_interval_ms();
+  SensorGroup groups = SensorGroup::None;
+  if (pm_due && pm_ready) {
+    groups = groups | SensorGroup::PM;
+  }
+  if (other_due && !(pm_due && !pm_ready && !other_starving)) {
+    groups = groups | SensorGroup::Other;
+  }
+  return groups;
+}
+
+void Orchestrator::apply_motion_monitoring() {
+  const bool enable = _adaptive.adaptive_mode() && _settings.adaptive.motion != 0;
+  const uint32_t still_after_ms = static_cast<uint32_t>(_settings.adaptive.still_after_s) * 1000;
+  if (!_svc.accel_service.set_motion_monitoring(enable, still_after_ms) && enable) {
+    AG_LOGW(TAG, "motion monitoring unavailable (accelerometer worker not running)");
+  }
+}
+
+void Orchestrator::on_motion_state(MotionState state) {
+  const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
+  const bool gps_was_active = is_gps_active();
+  if (!_adaptive.on_motion(state, now)) {
+    return;
+  }
+  apply_adaptive_intervals(/*reset_baselines=*/false);
+  sync_gps_activity(gps_was_active);
+  check_auto_mode(now);
+}
+
+bool Orchestrator::gps_active_for(OperatingMode mode, GpsMode gps_mode) const {
+  if (mode == OperatingMode::Offline || gps_mode == GpsMode::AlwaysOff) {
+    return false;
+  }
+  bool active = false;
+  if (_adaptive.gps_override(gps_mode, active)) {
+    return active;
+  }
+  if (gps_mode == GpsMode::AlwaysOn) {
+    return true;
+  }
+  // GpsMode::OnWhenTracking
+  return tracking_session_active(_tracking_state);
+}
+
+void Orchestrator::sync_gps_activity(bool was_active) {
+  const bool active = is_gps_active();
+  if (!was_active && active) {
+    AG_LOGI(TAG, "GPS on (adaptive)");
+    activate_gps();
+  } else if (was_active && !active && _svc.ui_manager.current_screen() != Screen::GpsTest) {
+    AG_LOGI(TAG, "GPS off (adaptive)");
+    deactivate_gps();
+  }
+}
+
+void Orchestrator::record_offline_point(const RoutePoint &point) {
+  const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
+  if (_offline_session_id == 0) {
+    if (_svc.storage_service.is_route_active()) {
+      return; // Another writer owns the single route handle.
+    }
+    uint32_t id = 0;
+    const bool resume_recent = _offline_last_session_id != 0 &&
+                               (now - _offline_closed_ms) < OFFLINE_SESSION_RESUME_WINDOW_MS &&
+                               _svc.storage_service.route_file_exists(_offline_last_session_id);
+    if (resume_recent && _svc.storage_service.resume_route(_offline_last_session_id)) {
+      id = _offline_last_session_id;
+      AG_LOGI(TAG, "offline log: resumed session %05" PRIu32, id);
+    } else {
+      id = generate_tracking_session_id(_svc.storage_service);
+      if (id == 0 || !_svc.storage_service.create_route(id)) {
+        AG_LOGW(TAG, "offline log: cannot open a session");
+        return;
+      }
+      AG_LOGI(TAG, "offline log: started session %05" PRIu32, id);
+    }
+    _offline_session_id = id;
+  }
+  (void)_svc.storage_service.append_route_point(point);
+}
+
+void Orchestrator::close_offline_session() {
+  if (_offline_session_id == 0) {
+    return;
+  }
+  AG_LOGI(TAG, "offline log: closing session %05" PRIu32 " (%" PRIu32 " points)",
+          _offline_session_id, _svc.storage_service.current_route_point_count());
+  if (_svc.storage_service.is_route_active()) {
+    (void)_svc.storage_service.end_route();
+  }
+  _offline_last_session_id = _offline_session_id;
+  _offline_closed_ms = static_cast<uint32_t>(RTOS::get_time_ms());
+  _offline_session_id = 0;
+}
+
+void Orchestrator::check_auto_mode(uint32_t now) {
+  if (_settings.adaptive.auto_mode == 0 || _provisioning_sensitive_services_paused ||
+      _ota_committed || _shutting_down || _manufacturing_mode || _periph.active) {
+    return;
+  }
+  if ((now - _auto_last_check_ms) < AUTO_MODE_CHECK_INTERVAL_MS && _auto_last_check_ms != 0) {
+    return;
+  }
+  _auto_last_check_ms = now;
+
+  if (_mode == OperatingMode::Portable) {
+    const bool due_probe = !_auto_probe_started || (now - _auto_last_probe_ms) >= AUTO_PROBE_RETRY_MS;
+    if (due_probe && !_svc.portable_provisioner.is_probe_active() &&
+        _adaptive.should_probe_stationary(now, _svc.ble_service.is_connected(),
+                                          tracking_session_active(_tracking_state),
+                                          _svc.wifi.has_saved_networks())) {
+      _auto_last_probe_ms = now;
+      _auto_probe_started = true;
+      AG_LOGI(TAG, "auto mode: still for %" PRIu32 " s, probing saved Wi-Fi",
+              _adaptive.still_for_ms(now) / 1000);
+      (void)_svc.portable_provisioner.start_reachability_probe();
+    }
+  } else if (_mode == OperatingMode::Stationary && !_setup_session_active) {
+    if (_adaptive.should_return_portable(now, _wifi_down_since_ms)) {
+      AG_LOGI(TAG, "auto mode: returning to Portable (%s)",
+              _adaptive.motion() == MotionState::Moving ? "moving" : "Wi-Fi unreachable");
+      _wifi_down_since_ms = 0;
+      change_mode(OperatingMode::Portable);
+      _svc.ui_manager.show_snackbar("Auto: Portable");
+      request_background_display_update();
+    }
+  }
+}
+
+void Orchestrator::on_wifi_probe_result(bool reachable) {
+  _svc.portable_provisioner.finish_reachability_probe();
+  const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
+  AG_LOGI(TAG, "auto mode: saved Wi-Fi %s", reachable ? "visible" : "not visible");
+  if (!reachable || _mode != OperatingMode::Portable) {
+    return;
+  }
+  // Re-check: the phone may have connected or the device moved while scanning.
+  if (!_adaptive.should_probe_stationary(now, _svc.ble_service.is_connected(),
+                                         tracking_session_active(_tracking_state),
+                                         _svc.wifi.has_saved_networks())) {
+    return;
+  }
+  AG_LOGI(TAG, "auto mode: entering Stationary");
+  _auto_stationary_entry = true;
+  _wifi_down_since_ms = 0;
+  change_mode(OperatingMode::Stationary);
+}
+
+void Orchestrator::send_adaptive_status() {
+  BleService::AdaptiveStatusSnapshot status;
+  status.motion = _adaptive.motion();
+  status.pm_interval_ms = pm_interval_ms();
+  status.other_interval_ms = other_interval_ms();
+  status.pm_variance_permille = _adaptive.variance_factor_permille(ScheduledGroup::Pm);
+  status.other_variance_permille = _adaptive.variance_factor_permille(ScheduledGroup::Other);
+  status.offline_session = _offline_session_id;
+  status.gps_active = is_gps_active();
+  _svc.ble_service.notify_adaptive_status(status);
+}
+
+// ---------------------------------------------------------------------------
 // Event dispatch
 // ---------------------------------------------------------------------------
 
@@ -746,6 +999,12 @@ void Orchestrator::dispatch(const Event &event) {
   switch (event.type) {
   case EventType::SensorDataReady:
     on_sensor_data(event.sensor_data.measures, event.sensor_data.origin);
+    break;
+  case EventType::MotionStateChanged:
+    on_motion_state(static_cast<MotionState>(event.motion_state));
+    break;
+  case EventType::WifiProbeResult:
+    on_wifi_probe_result(event.wifi_probe_reachable);
     break;
   case EventType::PmPreparationStarted:
   case EventType::PmPrepared:
@@ -1069,13 +1328,22 @@ void Orchestrator::on_sensor_data(const MeasuresAGo &data, MeasurementOrigin ori
   _measurement_pending = false;
   const bool refreshed = _refresh_pending;
   clear_refresh();
+  // Refreshes read everything; scheduled reads may cover one group only.
+  const SensorGroup measured =
+      origin == MeasurementOrigin::Refresh ? SensorGroup::All : _pending_groups;
+  _pending_groups = SensorGroup::All;
 
-  // Always overwrite all fields — single interval, no group-based gating.
-  _raw_measures.pm_a = data.pm_a;
-  _raw_measures.co2 = data.co2;
-  _raw_measures.temp_hum_a = data.temp_hum_a;
-  _raw_measures.tvoc_nox = data.tvoc_nox;
-  _raw_measures.pressure = data.pressure;
+  // Overwrite only the groups that were read; others keep their latest
+  // reading from their own (longer) interval.
+  if (has_group(measured, SensorGroup::PM)) {
+    _raw_measures.pm_a = data.pm_a;
+  }
+  if (has_group(measured, SensorGroup::Other)) {
+    _raw_measures.co2 = data.co2;
+    _raw_measures.temp_hum_a = data.temp_hum_a;
+    _raw_measures.pressure = data.pressure;
+  }
+  _raw_measures.tvoc_nox = data.tvoc_nox; // Gas-index sampler cache or a raw read
   _raw_measures.power.battery_voltage = _latest_power.battery_voltage;
   _raw_measures.power.charging_voltage = _latest_power.charging_voltage;
   _raw_measures.power.battery_percentage = _latest_power.battery_percentage;
@@ -1103,7 +1371,9 @@ void Orchestrator::on_sensor_data(const MeasuresAGo &data, MeasurementOrigin ori
 
   // PM sensor recovery: after persistent PM failure, power-cycle the
   // SPS30 via boost kill then re-trigger measurement.
-  if (_raw_measures.pm_a.is_pm_25_valid()) {
+  if (!has_group(measured, SensorGroup::PM)) {
+    // No new PM evidence in an other-group-only read.
+  } else if (_raw_measures.pm_a.is_pm_25_valid()) {
     _pm_first_fail_ms = 0;
   } else if (_first_measurement_done) {
     const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
@@ -1135,6 +1405,23 @@ void Orchestrator::on_sensor_data(const MeasuresAGo &data, MeasurementOrigin ori
 
   if (origin == MeasurementOrigin::Scheduled) {
     _svc.storage_service.cache_measurement(_raw_measures);
+    if (_adaptive.on_measurement(has_group(measured, SensorGroup::PM),
+                                 has_group(measured, SensorGroup::Other), _raw_measures,
+                                 static_cast<uint32_t>(RTOS::get_time_ms()))) {
+      apply_adaptive_intervals(/*reset_baselines=*/false);
+    }
+    // Fork: offline log while Portable has no phone and no user session.
+    if (offline_log_wanted(_settings.adaptive, _mode, _svc.ble_service.is_connected(),
+                           tracking_session_active(_tracking_state))) {
+      RoutePoint p{};
+      p.timestamp = time(nullptr);
+      p.gps = _latest_gps;
+      p.sensors = _raw_measures;
+      p.battery_percentage = _latest_power.battery_percentage;
+      record_offline_point(p);
+    } else if (_offline_session_id != 0) {
+      close_offline_session();
+    }
     // Record
     if (is_recording()) {
       RoutePoint p{};
@@ -1177,9 +1464,9 @@ void Orchestrator::sleep_pm_if_idle() {
   }
 
   // The producer sleeps PM before PmSensorAsleep lets us isolate the bus.
-  uint32_t interval_ms = static_cast<uint32_t>(_settings.active_measure_interval_seconds()) * 1000;
+  const uint32_t interval_ms = pm_interval_ms();
   const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
-  const int32_t until_regular = static_cast<int32_t>(_last_measurement_ms + interval_ms - now);
+  const int32_t until_regular = static_cast<int32_t>(_last_pm_measurement_ms + interval_ms - now);
   const uint32_t remaining_ms = until_regular > 0 ? static_cast<uint32_t>(until_regular) : 0;
   if (_pm_state == PmState::Ready && _mode != OperatingMode::Offline &&
       _svc.power_service.should_sleep_pm_sensor(remaining_ms)) {
@@ -1291,11 +1578,16 @@ void Orchestrator::prepare_pm() {
   _svc.sensor_producer.request_prepare();
 }
 
-void Orchestrator::start_measurement(MeasurementOrigin origin) {
-  AG_LOGI(TAG, "measurement requested: %s",
-          origin == MeasurementOrigin::Refresh ? "refresh" : "scheduled");
+void Orchestrator::start_measurement(MeasurementOrigin origin, SensorGroup groups) {
+  if (origin == MeasurementOrigin::Refresh) {
+    groups = SensorGroup::All;
+  }
+  AG_LOGI(TAG, "measurement requested: %s groups=0x%02x",
+          origin == MeasurementOrigin::Refresh ? "refresh" : "scheduled",
+          static_cast<unsigned>(groups));
   _measurement_pending = true;
-  _svc.sensor_producer.request_measurement(1, SensorGroup::All, origin);
+  _pending_groups = groups;
+  _svc.sensor_producer.request_measurement(1, groups, origin);
 }
 
 void Orchestrator::try_refresh() {
@@ -1333,8 +1625,7 @@ void Orchestrator::on_pm_event(EventType type) {
   } else {
     _pm_state = PmState::Asleep;
     _svc.power_service.set_pm_power(false);
-    const uint32_t interval =
-        static_cast<uint32_t>(_settings.active_measure_interval_seconds()) * 1000;
+    const uint32_t interval = pm_interval_ms();
     if (_periph.active || _mode == OperatingMode::Offline ||
         !_svc.power_service.should_sleep_pm_sensor(interval)) {
       prepare_pm();
@@ -1631,6 +1922,7 @@ bool Orchestrator::start_tracking() {
   }
 
   AG_LOGI(TAG, "start_tracking");
+  close_offline_session(); // The user's session takes the single route handle.
 
   const bool starting_gps = !is_gps_active() && _settings.gps_mode != GpsMode::AlwaysOff;
   const uint32_t session_id = generate_tracking_session_id(_svc.storage_service);
@@ -1652,7 +1944,7 @@ bool Orchestrator::start_tracking() {
     _tracking_timing = TrackingTiming{};
   }
 
-  if (starting_gps) {
+  if (starting_gps && is_gps_active()) { // Motion gating may keep GPS asleep while still.
     activate_gps();
   }
 
@@ -2104,6 +2396,8 @@ void Orchestrator::apply_mode_transition(OperatingMode old_mode, OperatingMode n
 
   // Two-phase: tear down outgoing mode, then bring up incoming.
   if (old_mode == OperatingMode::Portable && new_mode != OperatingMode::Portable) {
+    close_offline_session();
+    _svc.portable_provisioner.finish_reachability_probe();
     // BLE is only up in Portable. Tell a connected client the link is dropping
     // (and why) and let the notice drain before teardown — notifications are
     // fire-and-forget (no completion signal), so a brief settle covers a few
@@ -2122,6 +2416,9 @@ void Orchestrator::apply_mode_transition(OperatingMode old_mode, OperatingMode n
     _svc.ble_service.deinit();
   }
   if (old_mode == OperatingMode::Stationary && new_mode != OperatingMode::Stationary) {
+    _auto_stationary_entry = false;
+    _wifi_down_since_ms = 0;
+    _auto_probe_started = false;
     _svc.local_api.set_access(ConfigAccess::Disabled);
     discard_local_requests("leaving Stationary");
     _local_api_activation_retry_deadline_ms = 0;
@@ -2218,10 +2515,8 @@ void Orchestrator::apply_settings_runtime_delta(const GoSettings &previous_setti
     _svc.serial_command.stop_receiving();
   }
 
-  const bool was_gps_active = previous_mode != OperatingMode::Offline &&
-                              (previous_settings.gps_mode == GpsMode::AlwaysOn ||
-                               (previous_settings.gps_mode == GpsMode::OnWhenTracking &&
-                                tracking_session_active(_tracking_state)));
+  // The adaptive policy still holds the previous context here.
+  const bool was_gps_active = gps_active_for(previous_mode, previous_settings.gps_mode);
 
   if (mode_changing && _mode != OperatingMode::Portable) {
     stop_tracking();
@@ -2303,6 +2598,8 @@ bool Orchestrator::clear_data() {
   if (tracking_session_active(_tracking_state)) {
     stop_tracking();
   }
+  close_offline_session();
+  _offline_last_session_id = 0;
   _tracking_timing = TrackingTiming{};
 
   _svc.storage_service.clear_cache();
@@ -2416,6 +2713,7 @@ void Orchestrator::shutdown(ShipModeRequest reason) {
   _svc.display_service.flush();
 
   // 2. Persist state.
+  close_offline_session();
   if (tracking_session_active(_tracking_state)) {
     stop_tracking();
   }
@@ -2448,6 +2746,8 @@ void Orchestrator::shutdown(ShipModeRequest reason) {
 
 void Orchestrator::on_ble_connected() {
   AG_LOGI(TAG, "BLE client connected");
+  // Close the offline log so the phone sees a finished session in History.
+  close_offline_session();
 
   // Dismiss pairing passkey screen if it was showing
   _svc.ui_manager.dismiss_pairing_passkey();
@@ -2628,6 +2928,12 @@ void Orchestrator::on_ble_config_write() {
       _svc.ble_service.notify_command_result(result.cmd, has_data,
                                              has_data ? nullptr : BLE_VAL_ERR_NO_AIDING_DATA);
     } break;
+    case BleCommand::AdaptiveGet:
+      _svc.ble_service.notify_adaptive_config(_settings.adaptive);
+      break;
+    case BleCommand::AdaptiveStatus:
+      send_adaptive_status();
+      break;
     case BleCommand::Set:
       // Not reachable via Command op — handled above as config-set rejection
       break;
@@ -2848,6 +3154,7 @@ void Orchestrator::enter_provisioning_page(ProvisioningTransport transport) {
 void Orchestrator::rebase_periodic_clocks() {
   const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
   _last_measurement_ms = now;
+  _last_pm_measurement_ms = now;
   _last_bms_poll_ms = now;
   _last_bms_status_poll_ms = now;
   // _last_ext_wdt_ms is deliberately not rebased — ext WDT was not paused.
@@ -2912,6 +3219,7 @@ void Orchestrator::on_wifi_connected(uint32_t ip) {
     return; // provisioning owns the shared listener until its Connected handoff
   }
   activate_local_endpoint();
+  _wifi_down_since_ms = 0;
 
   if (_bring_up_pending) {
     // Initial Stationary bring-up STA success: show "Connected!\n<ip>"
@@ -2968,6 +3276,12 @@ void Orchestrator::on_wifi_disconnected(WifiDisconnectReason reason) {
   // reconnect on any reason except our own teardown (requested_by_user).
   if (_svc.wifi.has_been_online()) {
     if (reason != WifiDisconnectReason::requested_by_user) {
+      if (_wifi_down_since_ms == 0) {
+        _wifi_down_since_ms = static_cast<uint32_t>(RTOS::get_time_ms());
+        if (_wifi_down_since_ms == 0) {
+          _wifi_down_since_ms = 1; // 0 means "online"
+        }
+      }
       AG_LOGI(TAG, "runtime link lost; scheduling reconnect");
       const WifiStaticIpConfig *ip = _settings.static_ip.ip != 0 ? &_settings.static_ip : nullptr;
       _svc.wifi.schedule_reconnect(ip);
@@ -3012,6 +3326,15 @@ void Orchestrator::on_wifi_disconnected(WifiDisconnectReason reason) {
   case WifiDisconnectReason::unknown:
   case WifiDisconnectReason::requested_by_user:
     break;
+  }
+
+  if (open_provisioning && _auto_stationary_entry) {
+    // Automatic entry never strands the device on a provisioning page.
+    AG_LOGW(TAG, "auto mode: Stationary bring-up failed (%s); back to Portable",
+            wifi_failure_text(reason));
+    _auto_stationary_entry = false;
+    leave_session_to_portable();
+    return;
   }
 
   if (open_provisioning) {
@@ -3544,6 +3867,7 @@ void Orchestrator::try_enter_sleep() {
 }
 
 void Orchestrator::prepare_for_sleep(uint32_t sleep_duration_ms) {
+  close_offline_session();
   AG_LOGI(TAG, "prepare_for_sleep");
   _tracking_status_refresh_armed = false;
   _svc.accel_service.stop();
@@ -3634,16 +3958,7 @@ void Orchestrator::deactivate_gps() {
   _latest_gps = GpsData{};
 }
 
-bool Orchestrator::is_gps_active() const {
-  if (_mode == OperatingMode::Offline || _settings.gps_mode == GpsMode::AlwaysOff) {
-    return false;
-  }
-  if (_settings.gps_mode == GpsMode::AlwaysOn) {
-    return true;
-  }
-  // GpsMode::OnWhenTracking
-  return tracking_session_active(_tracking_state);
-}
+bool Orchestrator::is_gps_active() const { return gps_active_for(_mode, _settings.gps_mode); }
 
 bool Orchestrator::is_recording() const {
   return _tracking_state == TrackingState::Recording && _svc.storage_service.is_route_active();

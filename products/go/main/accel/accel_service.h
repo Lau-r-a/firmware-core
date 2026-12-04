@@ -5,6 +5,7 @@
 #include "airgradient_gpio.h"
 #include "go_events.h"
 #include "rtos.h"
+#include "motion_detector.h"
 #include "shake_detector.h"
 
 #include <atomic>
@@ -16,6 +17,7 @@ public:
     uint32_t task_stack_size = 4096;
     uint8_t task_priority = 5;
     bool log_polls = true;
+    uint32_t motion_poll_ms = 200; // Fork: motion classification poll period
   };
 
   // Sensor, GPIO HAL, and central queue must outlive the service. The worker
@@ -44,6 +46,13 @@ public:
   bool read_hardware_test(TestReading &out);
   bool end_hardware_test();
 
+  /// Fork: enable or disable motion classification. Posts MotionStateChanged
+  /// events on transitions. On V1 it samples the existing shake capture
+  /// configuration between bursts; on V2 it configures a low-rate high-pass
+  /// mode and polls without an interrupt line. Asynchronous; returns false
+  /// only when the request could not be queued.
+  bool set_motion_monitoring(bool enabled, uint32_t still_after_ms);
+
 private:
 #ifdef TEST_HOST
   friend class AccelServiceTestAccess;
@@ -57,14 +66,37 @@ private:
                     .duration_ms = 20,
                     .latched = true},
   };
+  // V2 (no IRQ line): low output rate keeps the sensor near its idle current
+  // while the high-pass filter still removes gravity for motion detection.
+  static constexpr AccelConfig MOTION_ONLY_CONFIG{
+      .sample_rate_hz = 25,
+      .range = AccelRange::G4,
+      .high_pass = true,
+      .interrupt = {},
+  };
   static constexpr AccelConfig HARDWARE_TEST_CONFIG{
       .sample_rate_hz = CAPTURE_CONFIG.sample_rate_hz,
       .range = CAPTURE_CONFIG.range,
       .high_pass = false,
       .interrupt = {},
   };
-  enum class Command : uint8_t { Interrupt, BeginTest, ReadTest, EndTest, Stop };
-  enum class Mode { CaptureUnavailable, Capture, Cooldown, HardwareTest, HardwareTestError };
+  enum class Command : uint8_t {
+    Interrupt,
+    BeginTest,
+    ReadTest,
+    EndTest,
+    Stop,
+    MotionOn,
+    MotionOff
+  };
+  enum class Mode {
+    CaptureUnavailable,
+    Capture,
+    Cooldown,
+    HardwareTest,
+    HardwareTestError,
+    MotionOnly
+  };
   struct Reply {
     TestReading reading{};
     bool ok = false;
@@ -95,6 +127,12 @@ private:
   uint32_t _last_sample = 0;
   uint32_t _polls = 0;
   ShakeDetector _detector{ShakeDetector::Config{}};
+  MotionDetector _motion{MotionDetector::Config{}};
+  std::atomic<uint32_t> _motion_still_after_ms{60000}; // Written by caller before MotionOn
+  bool _motion_enabled = false;                        // Worker-owned
+  uint32_t _next_motion_poll_ms = 0;
+  uint8_t _motion_errors = 0;
+  static constexpr uint8_t MOTION_MAX_ERRORS = 5;
 
   static void on_interrupt(void *arg);
   static void task_entry(void *arg);
@@ -112,4 +150,8 @@ private:
   bool finish_burst(uint32_t now);
   bool rearm_interrupt();
   void cleanup_capture();
+  bool motion_poll_allowed() const;
+  void poll_motion();
+  void post_motion_event(MotionState state, uint32_t now);
+  bool apply_motion_power();
 };

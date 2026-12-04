@@ -333,6 +333,7 @@ GoSettings load_go_settings(ConfigStore &store) {
   }
 
   settings.corrections = load_measurement_corrections(store);
+  settings.adaptive = load_adaptive_settings(store);
 
   return settings;
 }
@@ -363,7 +364,8 @@ bool GoSettings::equals(const GoSettings &other) const {
          static_ip.dns_primary == other.static_ip.dns_primary &&
          static_ip.dns_secondary == other.static_ip.dns_secondary &&
          onboarding_done == other.onboarding_done &&
-         measurement_corrections_equal(corrections, other.corrections);
+         measurement_corrections_equal(corrections, other.corrections) &&
+         adaptive.equals(other.adaptive);
 }
 
 bool is_go_settings_valid(const GoSettings &settings) {
@@ -417,6 +419,10 @@ bool is_go_settings_valid(const GoSettings &settings) {
 
   if (!is_pm25_algorithm_valid(static_cast<int>(settings.corrections.pm25.algorithm)) ||
       !are_measurement_corrections_valid(settings.corrections)) {
+    return false;
+  }
+
+  if (!is_adaptive_settings_valid(settings.adaptive)) {
     return false;
   }
 
@@ -536,6 +542,10 @@ bool save_go_settings(ConfigStore &store, const GoSettings &settings) {
     return false;
   }
 
+  if (!stage_adaptive_settings(store, settings.adaptive)) {
+    return false;
+  }
+
   if (store.commit() != ConfigStoreResult::OK) {
     return false;
   }
@@ -651,4 +661,5 @@ void print_settings(const GoSettings &settings) {
           static_cast<int>(settings.corrections.humidity.algorithm),
           static_cast<double>(settings.corrections.humidity.scaling_factor),
           static_cast<double>(settings.corrections.humidity.intercept));
+  print_adaptive_settings(settings.adaptive);
 }

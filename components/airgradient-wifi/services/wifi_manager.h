@@ -125,6 +125,18 @@ public:
   /// must be disconnected (no scan-while-connected at v1).
   WifiStatus start_scan(const WifiScanConfig &config = {});
 
+  /// Trigger a scan whose results go only to `one_shot` (not to the
+  /// product on_scan_complete callback), then forget it. Same preconditions
+  /// as start_scan(). Used for background reachability checks so an attached
+  /// provisioning session keeps its own scan callback.
+  WifiStatus start_probe_scan(WifiScanCompleteCallback one_shot, const WifiScanConfig &config = {});
+
+  /// Drop a pending probe-scan callback; a late result is then ignored.
+  void cancel_probe_scan();
+
+  /// True when any saved network SSID appears in the scan results.
+  bool any_saved_network_visible(const WifiScanEntry *results, uint16_t count) const;
+
   // -- AP Operations --
 
   /// Start the soft-AP. Requires Ap or ApSta mode (returns
@@ -257,6 +269,7 @@ private:
   WifiDisconnectedCallback _on_disconnected;
   WifiGotIpCallback _on_got_ip;
   WifiScanCompleteCallback _on_scan_complete;
+  WifiScanCompleteCallback _probe_scan_cb;
   WifiApClientJoinedCallback _on_ap_client_joined;
   WifiApClientLeftCallback _on_ap_client_left;
 };

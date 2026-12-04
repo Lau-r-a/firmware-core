@@ -491,11 +491,48 @@ void WifiManager::_on_hal_got_ip(uint32_t ip) {
   }
 }
 
+WifiStatus WifiManager::start_probe_scan(WifiScanCompleteCallback one_shot,
+                                         const WifiScanConfig &config) {
+  if (!one_shot) {
+    return WifiStatus::InvalidArgument;
+  }
+  _probe_scan_cb = std::move(one_shot);
+  const WifiStatus status = start_scan(config);
+  if (status != WifiStatus::Ok) {
+    _probe_scan_cb = nullptr;
+  }
+  return status;
+}
+
+void WifiManager::cancel_probe_scan() { _probe_scan_cb = nullptr; }
+
+bool WifiManager::any_saved_network_visible(const WifiScanEntry *results, uint16_t count) const {
+  if (results == nullptr || count == 0) {
+    return false;
+  }
+  char saved[WIFI_MAX_SAVED_NETWORKS][33] = {};
+  const uint8_t n = list_networks(saved, WIFI_MAX_SAVED_NETWORKS);
+  for (uint16_t i = 0; i < count; ++i) {
+    for (uint8_t j = 0; j < n && j < WIFI_MAX_SAVED_NETWORKS; ++j) {
+      if (saved[j][0] != '\0' && std::strncmp(results[i].ssid, saved[j], sizeof(saved[j])) == 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 void WifiManager::_on_hal_scan_complete(const WifiScanEntry *results, uint16_t count) {
   // An internal auto-scan is consumed here, not forwarded to the product.
   if (_auto_scan_pending) {
     _auto_scan_pending = false;
     _consume_auto_scan(results, count);
+    return;
+  }
+  if (_probe_scan_cb) {
+    WifiScanCompleteCallback cb = std::move(_probe_scan_cb);
+    _probe_scan_cb = nullptr;
+    cb(results, count);
     return;
   }
   if (_on_scan_complete) {

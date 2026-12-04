@@ -273,12 +273,14 @@ catch_discover_tests(go_ui_tests)
 add_library(go_orchestrator_test_support
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel/accel_service.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel/shake_detector.cpp"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel/motion_detector.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_orchestrator.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/serial_command/serial_command.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_local_api.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/retained_uptime.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_ui.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_settings.cpp"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_adaptive.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/measurement_corrections.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/common.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/rtos.cpp"
@@ -368,6 +370,7 @@ catch_discover_tests(serial_command_tests)
 
 add_library(go_ble_test_support
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_ble.cpp"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_adaptive.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_ble_advertisement.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/common.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/rtos.cpp"
@@ -415,6 +418,7 @@ catch_discover_tests(go_ble_tests)
 
 add_library(go_settings_test_support
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_settings.cpp"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_adaptive.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/measurement_corrections.cpp"
 )
 
@@ -601,11 +605,13 @@ catch_discover_tests(go_gps_types_tests)
 add_library(go_app_test_support
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel/accel_service.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel/shake_detector.cpp"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel/motion_detector.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_app.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_ble_advertisement.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_local_api.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/retained_uptime.cpp"
     "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_settings.cpp"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_adaptive.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/measurement_corrections.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/common.cpp"
     "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/rtos.cpp"

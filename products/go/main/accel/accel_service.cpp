@@ -2,6 +2,7 @@
 
 #include "ag_log.h"
 
+#include <algorithm>
 #include <cinttypes>
 
 static constexpr const char *TAG = "AccelService";
@@ -94,6 +95,15 @@ bool AccelService::end_hardware_test() {
   return request_test(Command::EndTest, unused);
 }
 
+bool AccelService::set_motion_monitoring(bool enabled, uint32_t still_after_ms) {
+  if (!_running.load() || _work_queue == nullptr) {
+    return false;
+  }
+  _motion_still_after_ms.store(still_after_ms);
+  const auto command = enabled ? Command::MotionOn : Command::MotionOff;
+  return RTOS::queue_send(_work_queue, &command, IDLE_WAIT_MS);
+}
+
 bool AccelService::request_test(Command command, TestReading &out) {
   out = {};
   if (!_running.load() || _work_queue == nullptr || _reply_queue == nullptr) {
@@ -139,6 +149,19 @@ void AccelService::process_command(Command command) {
   case Command::Stop:
     _running.store(false);
     return;
+  case Command::MotionOn:
+  case Command::MotionOff: {
+    const bool enable = command == Command::MotionOn;
+    _motion.reset();
+    _motion.set_still_after_ms(_motion_still_after_ms.load());
+    _motion_errors = 0;
+    _next_motion_poll_ms = static_cast<uint32_t>(RTOS::get_time_ms());
+    _motion_enabled = enable;
+    const bool ok = apply_motion_power();
+    AG_LOGI(TAG, "motion monitoring %s (still after %" PRIu32 " ms) ok=%d",
+            enable ? "on" : "off", _motion_still_after_ms.load(), ok);
+    return;
+  }
   case Command::BeginTest: {
     _burst_active = false;
     _interrupt_pending = false;
@@ -170,6 +193,10 @@ void AccelService::process_command(Command command) {
       reply.ok = _sensor != nullptr && _sensor->power_down();
       _sensor_cleanup_pending = !reply.ok;
       AG_LOGI(TAG, "Hardware Test finished; sensor powered down=%d", reply.ok);
+      if (reply.ok && _motion_enabled) {
+        _motion.reset();
+        (void)apply_motion_power(); // Resume V2 motion polling.
+      }
       break;
     }
     reply.ok = _mode == Mode::Capture || _mode == Mode::Cooldown;
@@ -231,6 +258,7 @@ void AccelService::run() {
       _running.store(false);
       break;
     }
+    poll_motion();
     if (_burst_active) {
       RTOS::delay_ms(SAMPLE_INTERVAL_MS);
     }
@@ -240,13 +268,16 @@ void AccelService::run() {
 }
 
 uint32_t AccelService::work_wait_ms() const {
-  if (_config.pin_int == gpio::INVALID_PIN) {
-    return UINT32_MAX;
-  }
   if (_burst_active) {
     return 0;
   }
-  return IDLE_WAIT_MS;
+  uint32_t wait = _config.pin_int == gpio::INVALID_PIN ? UINT32_MAX : IDLE_WAIT_MS;
+  if (motion_poll_allowed()) {
+    const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
+    const int32_t until_poll = static_cast<int32_t>(_next_motion_poll_ms - now);
+    wait = std::min<uint32_t>(wait, until_poll > 0 ? static_cast<uint32_t>(until_poll) : 0);
+  }
+  return wait;
 }
 
 bool AccelService::initialize_capture() {
@@ -419,6 +450,77 @@ bool AccelService::rearm_interrupt() {
   _mode = Mode::Capture;
   AG_LOGI(TAG, "GPIO%d rearmed; XYZ polling idle", _config.pin_int);
   return true;
+}
+
+bool AccelService::motion_poll_allowed() const {
+  if (!_motion_enabled || _sensor == nullptr || _burst_active) {
+    return false;
+  }
+  return _mode == Mode::Capture || _mode == Mode::Cooldown || _mode == Mode::MotionOnly;
+}
+
+bool AccelService::apply_motion_power() {
+  if (_sensor == nullptr || _config.pin_int != gpio::INVALID_PIN) {
+    return _sensor != nullptr; // V1 reuses the always-configured capture mode.
+  }
+  if (_motion_enabled && _mode == Mode::CaptureUnavailable) {
+    _sensor_cleanup_pending = true;
+    if (!_sensor->configure(MOTION_ONLY_CONFIG)) {
+      AG_LOGE(TAG, "motion-only configuration failed");
+      return false;
+    }
+    _mode = Mode::MotionOnly;
+    return true;
+  }
+  if (!_motion_enabled && _mode == Mode::MotionOnly) {
+    _mode = Mode::CaptureUnavailable;
+    const bool ok = _sensor->power_down();
+    _sensor_cleanup_pending = !ok;
+    return ok;
+  }
+  return true;
+}
+
+void AccelService::poll_motion() {
+  if (!motion_poll_allowed()) {
+    return;
+  }
+  const uint32_t now = static_cast<uint32_t>(RTOS::get_time_ms());
+  if (static_cast<int32_t>(now - _next_motion_poll_ms) < 0) {
+    return;
+  }
+  _next_motion_poll_ms = now + _config.motion_poll_ms;
+  AccelReading sample;
+  const auto read = _sensor->read(sample);
+  if (read == AccelReadResult::Error) {
+    if (++_motion_errors >= MOTION_MAX_ERRORS) {
+      AG_LOGE(TAG, "motion polling disabled after %u read errors", MOTION_MAX_ERRORS);
+      _motion_enabled = false;
+      post_motion_event(MotionState::Unknown, now);
+    }
+    return;
+  }
+  _motion_errors = 0;
+  if (read != AccelReadResult::Ready) {
+    return; // Next poll catches the following sample.
+  }
+  if (_motion.update(sample, now)) {
+    post_motion_event(_motion.state(), now);
+  }
+}
+
+void AccelService::post_motion_event(MotionState state, uint32_t now) {
+  Event event{};
+  event.type = EventType::MotionStateChanged;
+  event.motion_state = static_cast<uint8_t>(state);
+  if (_running.load() && RTOS::queue_send(_event_queue, &event, 0)) {
+    AG_LOGI(TAG, "MOTION,%s,%" PRIu32 ",active=%u", motion_state_name(state), now,
+            _motion.active_in_window());
+  } else {
+    AG_LOGW(TAG, "motion event dropped (stopping or queue full)");
+    // Re-report on the next qualifying sample instead of losing the edge.
+    _motion.reset();
+  }
 }
 
 void AccelService::cleanup_capture() {

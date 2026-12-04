@@ -85,6 +85,8 @@ enum class BleCommand : uint8_t {
   PauseTracking,  ///< "pause_tracking" — retain session, stop route writes
   ResumeTracking, ///< "resume_tracking" — continue the retained session
   SetAiding,      ///< "set_aiding" — inject A-GNSS aiding data
+  AdaptiveGet,    ///< "x_get" — fork: read adaptive settings (paged x_config notifies)
+  AdaptiveStatus, ///< "x_status" — fork: read adaptive runtime state
   Set,            ///< Synthetic — used for config-set error notifications
   Unknown,        ///< Unrecognised command string
 };
@@ -108,6 +110,7 @@ struct BleConfigDecodeResult {
   bool has_invalid_config_values = false; ///< True if a recognized config value was malformed
   uint32_t requested_fields = 0; ///< GoConfigField bits present; excludes BLE-only settings
   size_t recognized_config_key_count = 0; ///< Count of recognized config-key occurrences in a "set"
+  bool adaptive_key = false;              ///< Fork: an "x_" adaptive key was recognized
   GpsAidingData aiding;                   ///< Valid when cmd == SetAiding
 };
 
@@ -217,6 +220,21 @@ public:
   /// @p cur, plus a `"type":"config"` discriminator. The stored READ value is
   /// always the full snapshot; the notification never touches it.
   void notify_config(const GoSettings &prev, const GoSettings &cur);
+
+  /// Fork: send the adaptive settings as paged {"type":"x_config"} notifies.
+  void notify_adaptive_config(const AdaptiveSettings &settings);
+
+  /// Fork: runtime snapshot reported by the x_status command.
+  struct AdaptiveStatusSnapshot {
+    MotionState motion = MotionState::Unknown;
+    uint32_t pm_interval_ms = 0;
+    uint32_t other_interval_ms = 0;
+    uint16_t pm_variance_permille = 1000;
+    uint16_t other_variance_permille = 1000;
+    uint32_t offline_session = 0; ///< Open offline-log session ID, 0 = none
+    bool gps_active = false;
+  };
+  void notify_adaptive_status(const AdaptiveStatusSnapshot &status);
 
   /// Send a command result notification on the Config characteristic.
   void notify_command_result(BleCommand cmd, bool success, const char *error = nullptr);

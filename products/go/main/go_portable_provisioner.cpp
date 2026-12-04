@@ -75,6 +75,10 @@ void PortableWifiProvisioner::stop() {
   // Clears callbacks + detaches the server (no deinit, no mode change).
   _manager->stop();
   // Drop after callbacks are cleared so set_mode(Off) can't re-enter the manager.
+  if (_probe_active) {
+    _wifi.cancel_probe_scan();
+    _probe_active = false;
+  }
   _drop_radio();
   _attached = false;
 
@@ -100,6 +104,12 @@ void PortableWifiProvisioner::handle_pending_request() {
 
   if (!_attached) {
     return; // session torn down between post and drain
+  }
+
+  if (_probe_active) {
+    // A phone request takes over the radio; the probe result is dropped.
+    _wifi.cancel_probe_scan();
+    _probe_active = false;
   }
 
   if (!_ensure_wifi_ready()) {
@@ -150,9 +160,52 @@ bool PortableWifiProvisioner::is_attached() const { return _attached; }
 
 uint32_t PortableWifiProvisioner::next_deadline_ms() const { return _radio_idle_deadline_ms; }
 
+bool PortableWifiProvisioner::start_reachability_probe() {
+  if (_probe_active || _radio_active.load() || !_wifi.has_saved_networks()) {
+    return false;
+  }
+  if (!_ensure_wifi_ready()) {
+    _drop_radio();
+    return false;
+  }
+  RtosQueueHandle queue = _event_queue;
+  WifiManager *wifi = &_wifi;
+  const WifiStatus status =
+      _wifi.start_probe_scan([queue, wifi](const WifiScanEntry *results, uint16_t count) {
+        // Wi-Fi event task: classify, then hand the result to the orchestrator.
+        Event evt{};
+        evt.type = EventType::WifiProbeResult;
+        evt.wifi_probe_reachable = wifi->any_saved_network_visible(results, count);
+        RTOS::queue_send(queue, &evt, 0);
+      });
+  if (status != WifiStatus::Ok) {
+    AG_LOGW(TAG, "reachability probe scan failed: %u", static_cast<unsigned>(status));
+    _drop_radio();
+    return false;
+  }
+  _probe_active = true;
+  // The idle timer doubles as the probe timeout if the scan never completes.
+  _radio_idle_deadline_ms = static_cast<uint32_t>(RTOS::get_time_ms()) + PROBE_TIMEOUT_MS;
+  AG_LOGI(TAG, "reachability probe started");
+  return true;
+}
+
+void PortableWifiProvisioner::finish_reachability_probe() {
+  if (!_probe_active) {
+    return;
+  }
+  _probe_active = false;
+  _wifi.cancel_probe_scan();
+  _drop_radio();
+}
+
 void PortableWifiProvisioner::tick(uint32_t now_ms) {
   if (_radio_idle_deadline_ms != 0 && now_ms >= _radio_idle_deadline_ms) {
     AG_LOGI(TAG, "radio-idle timeout — dropping radio");
+    if (_probe_active) {
+      _wifi.cancel_probe_scan();
+      _probe_active = false;
+    }
     _drop_radio(); // also cancels the deadline
   }
 }

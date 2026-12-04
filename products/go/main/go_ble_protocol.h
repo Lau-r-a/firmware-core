@@ -218,6 +218,13 @@ inline constexpr const char *BLE_VAL_CMD_PAUSE_TRACKING = "pause_tracking";
 inline constexpr const char *BLE_VAL_CMD_RESUME_TRACKING = "resume_tracking";
 inline constexpr const char *BLE_VAL_CMD_SET_AIDING = "set_aiding";
 inline constexpr const char *BLE_VAL_CMD_SET = "set";
+// Fork: adaptive power extension (not used by the AirGradient app).
+inline constexpr const char *BLE_VAL_CMD_X_GET = "x_get";
+inline constexpr const char *BLE_VAL_CMD_X_STATUS = "x_status";
+inline constexpr const char *BLE_VAL_TYPE_X_CONFIG = "x_config";
+inline constexpr const char *BLE_VAL_TYPE_X_STATUS = "x_status";
+inline constexpr const char *BLE_KEY_PAGE = "pg";
+inline constexpr const char *BLE_KEY_TOTAL_PAGES = "tpg";
 inline constexpr const char *BLE_VAL_CMD_UNKNOWN = "unknown";
 
 // ---------------------------------------------------------------------------

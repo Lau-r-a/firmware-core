@@ -2,6 +2,7 @@
 #define GO_SETTINGS_H
 
 #include "config_store.h"
+#include "go_adaptive.h"
 #include "go_config_types.h"
 #include "go_types.h"
 #include "led/go_led_types.h"
@@ -50,6 +51,9 @@ struct GoSettings {
 
   // --- Measurement corrections ---
   MeasurementCorrections corrections{};
+
+  // Fork: adaptive power features (see docs/adaptive_power.md).
+  AdaptiveSettings adaptive{};
 
   int active_measure_interval_seconds() const;
   bool equals(const GoSettings &other) const;

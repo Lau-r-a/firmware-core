@@ -122,7 +122,12 @@ private:
   PowerSnapshot _latest_power{};
 
   // --- Timer tracking (millisecond timestamps) ---
+  /// Baseline of the CO2/climate/pressure group. With equal group intervals
+  /// (the default) it is also the combined-measurement baseline.
   uint32_t _last_measurement_ms = 0;
+  /// Fork: baseline of the PM group; equals _last_measurement_ms while the
+  /// two group intervals are equal.
+  uint32_t _last_pm_measurement_ms = 0;
   uint32_t _last_bms_poll_ms = 0;
   uint32_t _last_bms_status_poll_ms = 0;
   uint32_t _last_ext_wdt_ms = 0;
@@ -152,10 +157,26 @@ private:
   enum class PmState { Preparing, Ready, Sleeping, Asleep };
   PmState _pm_state = PmState::Preparing; ///< Producer starts with boot warmup.
   bool _measurement_pending = false; ///< Normal measurement or peripheral sweep is outstanding.
+  SensorGroup _pending_groups = SensorGroup::All; ///< Fork: groups of the outstanding read
   bool _refresh_pending = false;
 
   // --- PM sensor recovery (boost-kill power cycle on persistent failure) ---
   uint32_t _pm_first_fail_ms = 0; ///< 0 = no failure in progress
+
+  // --- Fork: adaptive power (docs/adaptive_power.md) ---
+  AdaptivePolicy _adaptive{};
+  uint32_t _applied_pm_interval_ms = 0;    ///< Last PM interval the schedule used
+  uint32_t _applied_other_interval_ms = 0; ///< Last other-group interval the schedule used
+  uint32_t _offline_session_id = 0;        ///< Open offline-log route, 0 = none
+  uint32_t _offline_last_session_id = 0;   ///< Most recently closed offline-log route
+  uint32_t _offline_closed_ms = 0;
+  uint32_t _auto_last_probe_ms = 0;
+  bool _auto_probe_started = false;
+  bool _auto_stationary_entry = false; ///< Stationary was entered automatically
+  uint32_t _wifi_down_since_ms = 0;    ///< Runtime Wi-Fi outage start, 0 = online/none
+  uint32_t _auto_last_check_ms = 0;
+  static constexpr uint32_t AUTO_MODE_CHECK_INTERVAL_MS = 5000;
+  static constexpr uint32_t AUTO_PROBE_RETRY_MS = 5 * 60 * 1000;
 
   // --- Stationary networking ---
   bool _provisioning_sensitive_services_paused = false;
@@ -277,7 +298,31 @@ private:
                       MeasurementOrigin origin = MeasurementOrigin::Scheduled);
   void on_pm_event(EventType type);
   void prepare_pm();
-  void start_measurement(MeasurementOrigin origin);
+  void start_measurement(MeasurementOrigin origin, SensorGroup groups = SensorGroup::All);
+
+  // --- Fork: adaptive power helpers ---
+  /// Rebuild the adaptive context from settings/mode and retime the schedule.
+  void refresh_adaptive_context(bool reset_baselines);
+  /// Apply the policy's current group intervals to the schedule.
+  void apply_adaptive_intervals(bool reset_baselines);
+  /// Adaptive context built from the live settings and mode.
+  AdaptiveContext adaptive_context() const;
+  uint32_t pm_interval_ms() const;
+  uint32_t other_interval_ms() const;
+  bool split_schedule() const { return pm_interval_ms() != other_interval_ms(); }
+  /// Groups whose deadlines have passed and may be requested now.
+  SensorGroup due_scheduled_groups(uint32_t now) const;
+  /// Reconcile PM power with the PM interval (sleep or prepare).
+  void reconcile_pm_power();
+  void apply_motion_monitoring();
+  void on_motion_state(MotionState state);
+  void on_wifi_probe_result(bool reachable);
+  void check_auto_mode(uint32_t now);
+  bool gps_active_for(OperatingMode mode, GpsMode gps_mode) const;
+  void sync_gps_activity(bool was_active);
+  void record_offline_point(const RoutePoint &point);
+  void close_offline_session();
+  void send_adaptive_status();
   void try_refresh();
   void clear_refresh();
   void update_refresh_display();

@@ -956,6 +956,75 @@ void BleService::notify_config(const GoSettings &prev, const GoSettings &cur) {
   _config_char->notify(buf, len);
 }
 
+void BleService::notify_adaptive_config(const AdaptiveSettings &settings) {
+  if (!_connected.load() || _config_char == nullptr) {
+    return;
+  }
+  // Six fields per page keeps each notify well under a 185-byte MTU.
+  constexpr size_t FIELDS_PER_PAGE = 6;
+  size_t count = 0;
+  const AdaptiveField *fields = adaptive_fields(count);
+  const size_t pages = (count + FIELDS_PER_PAGE - 1) / FIELDS_PER_PAGE;
+  for (size_t page = 0; page < pages; ++page) {
+    const size_t first = page * FIELDS_PER_PAGE;
+    const size_t n = std::min(FIELDS_PER_PAGE, count - first);
+    uint8_t buf[CBOR_BUF_SIZE];
+    CborEncoder encoder;
+    cbor_encoder_init(&encoder, buf, sizeof(buf), 0);
+    CborEncoder map;
+    cbor_encoder_create_map(&encoder, &map, n + 3);
+    cbor_encode_text_stringz(&map, BLE_KEY_TYPE);
+    cbor_encode_text_stringz(&map, BLE_VAL_TYPE_X_CONFIG);
+    cbor_encode_text_stringz(&map, BLE_KEY_PAGE);
+    cbor_encode_uint(&map, page + 1);
+    cbor_encode_text_stringz(&map, BLE_KEY_TOTAL_PAGES);
+    cbor_encode_uint(&map, pages);
+    for (size_t i = first; i < first + n; ++i) {
+      cbor_encode_text_stringz(&map, fields[i].ble_key);
+      cbor_encode_int(&map, settings.*(fields[i].member));
+    }
+    cbor_encoder_close_container(&encoder, &map);
+    if (cbor_encoder_get_extra_bytes_needed(&encoder) != 0) {
+      AG_LOGW(TAG, "x_config encode overflow");
+      return;
+    }
+    _config_char->notify(buf, cbor_encoder_get_buffer_size(&encoder, buf));
+  }
+}
+
+void BleService::notify_adaptive_status(const AdaptiveStatusSnapshot &status) {
+  if (!_connected.load() || _config_char == nullptr) {
+    return;
+  }
+  uint8_t buf[CBOR_BUF_SIZE];
+  CborEncoder encoder;
+  cbor_encoder_init(&encoder, buf, sizeof(buf), 0);
+  CborEncoder map;
+  cbor_encoder_create_map(&encoder, &map, 8);
+  cbor_encode_text_stringz(&map, BLE_KEY_TYPE);
+  cbor_encode_text_stringz(&map, BLE_VAL_TYPE_X_STATUS);
+  cbor_encode_text_stringz(&map, "mot");
+  cbor_encode_text_stringz(&map, motion_state_name(status.motion));
+  cbor_encode_text_stringz(&map, "pm_ms");
+  cbor_encode_uint(&map, status.pm_interval_ms);
+  cbor_encode_text_stringz(&map, "oth_ms");
+  cbor_encode_uint(&map, status.other_interval_ms);
+  cbor_encode_text_stringz(&map, "pm_var");
+  cbor_encode_uint(&map, status.pm_variance_permille);
+  cbor_encode_text_stringz(&map, "oth_var");
+  cbor_encode_uint(&map, status.other_variance_permille);
+  cbor_encode_text_stringz(&map, "olog");
+  cbor_encode_uint(&map, status.offline_session);
+  cbor_encode_text_stringz(&map, "gps");
+  cbor_encode_boolean(&map, status.gps_active);
+  cbor_encoder_close_container(&encoder, &map);
+  if (cbor_encoder_get_extra_bytes_needed(&encoder) != 0) {
+    AG_LOGW(TAG, "x_status encode overflow");
+    return;
+  }
+  _config_char->notify(buf, cbor_encoder_get_buffer_size(&encoder, buf));
+}
+
 void BleService::notify_command_result(BleCommand cmd, bool success, const char *error) {
   if (!_connected.load() || _config_char == nullptr) {
     return;
@@ -1991,6 +2060,15 @@ size_t BleService::encode_config_delta(uint8_t *buf, size_t buf_size, const GoSe
       changed++;
     }
   }
+  // Fork: adaptive keys only change through "x_" writes, so the stock app
+  // never receives them.
+  size_t adaptive_count = 0;
+  const AdaptiveField *adaptive = adaptive_fields(adaptive_count);
+  for (size_t i = 0; i < adaptive_count; ++i) {
+    if (prev.adaptive.*(adaptive[i].member) != cur.adaptive.*(adaptive[i].member)) {
+      changed++;
+    }
+  }
 
   if (changed == 0) {
     return 0;
@@ -2010,6 +2088,13 @@ size_t BleService::encode_config_delta(uint8_t *buf, size_t buf_size, const GoSe
     if (f.differs(prev, cur)) {
       cbor_encode_text_stringz(&map, f.key);
       f.encode_value(map, cur);
+    }
+  }
+  for (size_t i = 0; i < adaptive_count; ++i) {
+    const int value = cur.adaptive.*(adaptive[i].member);
+    if (prev.adaptive.*(adaptive[i].member) != value) {
+      cbor_encode_text_stringz(&map, adaptive[i].ble_key);
+      cbor_encode_int(&map, value);
     }
   }
   cbor_encoder_close_container(&encoder, &map);
@@ -2124,6 +2209,12 @@ static BleCommand str_to_ble_command(const char *s) {
   if (strcmp(s, BLE_VAL_CMD_RESUME_TRACKING) == 0) {
     return BleCommand::ResumeTracking;
   }
+  if (strcmp(s, BLE_VAL_CMD_X_GET) == 0) {
+    return BleCommand::AdaptiveGet;
+  }
+  if (strcmp(s, BLE_VAL_CMD_X_STATUS) == 0) {
+    return BleCommand::AdaptiveStatus;
+  }
   if (strcmp(s, BLE_VAL_CMD_SET_AIDING) == 0) {
     return BleCommand::SetAiding;
   }
@@ -2149,6 +2240,10 @@ static const char *ble_command_to_str(BleCommand cmd) {
     return BLE_VAL_CMD_RESUME_TRACKING;
   case BleCommand::SetAiding:
     return BLE_VAL_CMD_SET_AIDING;
+  case BleCommand::AdaptiveGet:
+    return BLE_VAL_CMD_X_GET;
+  case BleCommand::AdaptiveStatus:
+    return BLE_VAL_CMD_X_STATUS;
   case BleCommand::Set:
     return BLE_VAL_CMD_SET;
   case BleCommand::Unknown:
@@ -2525,6 +2620,35 @@ BleConfigDecodeResult BleService::decode_config_write(const uint8_t *buf, size_t
         result.aiding.time_acc_ms = static_cast<uint32_t>(v);
       }
       handled = true;
+    }
+
+    // --- Fork: adaptive "x_" keys (integers or booleans) ---
+    if (!handled) {
+      char key[24] = {};
+      size_t klen = sizeof(key) - 1;
+      if (cbor_value_copy_text_string(&it, key, &klen, nullptr) == CborNoError) {
+        key[klen] = '\0';
+        if (const AdaptiveField *field = find_adaptive_field(key)) {
+          cbor_value_advance(&it);
+          result.recognized_config_key_count++;
+          result.adaptive_key = true;
+          int64_t v = 0;
+          bool ok = false;
+          bool b = false;
+          if (cbor_value_is_integer(&it) && cbor_value_get_int64(&it, &v) == CborNoError) {
+            ok = true;
+          } else if (cbor_value_is_boolean(&it) && cbor_value_get_boolean(&it, &b) == CborNoError) {
+            v = b ? 1 : 0;
+            ok = true;
+          }
+          if (ok && v >= field->min && v <= field->max) {
+            settings.adaptive.*(field->member) = static_cast<int>(v);
+          } else {
+            result.has_invalid_config_values = true;
+          }
+          handled = true;
+        }
+      }
     }
 
     if (!handled) {

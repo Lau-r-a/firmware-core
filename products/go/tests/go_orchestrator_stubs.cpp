@@ -40,6 +40,13 @@
 // ============================================================================
 
 namespace test_spy {
+// Fork: adaptive power spies.
+uint32_t portable_probe_start_count = 0;
+bool portable_probe_start_result = true;
+uint32_t portable_probe_finish_count = 0;
+uint32_t ble_adaptive_config_count = 0;
+uint32_t ble_adaptive_status_count = 0;
+BleService::AdaptiveStatusSnapshot ble_last_adaptive_status{};
 std::function<void()> during_melody;
 uint32_t buzzer_refresh_ack_count = 0;
 uint32_t buzzer_play_count = 0;
@@ -283,6 +290,12 @@ bool recover_pm_sensor_called = false;
 uint32_t recover_pm_sensor_count = 0;
 
 void reset() {
+  portable_probe_start_count = 0;
+  portable_probe_start_result = true;
+  portable_probe_finish_count = 0;
+  ble_adaptive_config_count = 0;
+  ble_adaptive_status_count = 0;
+  ble_last_adaptive_status = {};
   during_melody = nullptr;
   buzzer_refresh_ack_count = 0;
   buzzer_play_count = 0;
@@ -987,6 +1000,15 @@ void BleService::notify_config(const GoSettings & /*prev*/, const GoSettings & /
   test_spy::ble_notify_config_called = true;
 }
 
+void BleService::notify_adaptive_config(const AdaptiveSettings & /*settings*/) {
+  ++test_spy::ble_adaptive_config_count;
+}
+
+void BleService::notify_adaptive_status(const AdaptiveStatusSnapshot &status) {
+  ++test_spy::ble_adaptive_status_count;
+  test_spy::ble_last_adaptive_status = status;
+}
+
 void BleService::notify_command_progress(BleCommand cmd) {
   test_spy::ble_notify_command_progress_called = true;
   test_spy::ble_progress_command = cmd;
@@ -1235,6 +1257,17 @@ uint32_t PortableWifiProvisioner::next_deadline_ms() const {
 }
 
 void PortableWifiProvisioner::tick(uint32_t /*now_ms*/) { test_spy::portable_tick_called = true; }
+
+bool PortableWifiProvisioner::start_reachability_probe() {
+  ++test_spy::portable_probe_start_count;
+  _probe_active = test_spy::portable_probe_start_result;
+  return _probe_active;
+}
+
+void PortableWifiProvisioner::finish_reachability_probe() {
+  ++test_spy::portable_probe_finish_count;
+  _probe_active = false;
+}
 
 // Private — never called via orchestrator stubs.
 void PortableWifiProvisioner::_on_attached_request(const AttachedRequest & /*req*/) {}

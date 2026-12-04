@@ -129,7 +129,8 @@ private:
   std::size_t _write_attempt_count = 0;
 };
 
-static constexpr std::size_t GO_SETTINGS_WRITE_COUNT = 34;
+// 34 stock fields plus the fork's 17 adaptive fields.
+static constexpr std::size_t GO_SETTINGS_WRITE_COUNT = 34 + 17;
 
 // ============================================================================
 // Defaults — load from empty store returns struct defaults

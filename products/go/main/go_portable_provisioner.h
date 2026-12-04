@@ -81,6 +81,18 @@ public:
   /// Drop the radio on BLE disconnect (no-op if already off).
   void on_ble_disconnected();
 
+  // --- Fork: background reachability probe ---
+
+  /// Power the radio briefly and scan for any saved network. Posts
+  /// WifiProbeResult with the outcome. Returns false (no event) when the
+  /// radio is already in use, nothing is saved, or the scan cannot start.
+  bool start_reachability_probe();
+
+  /// Drop the probe radio after its WifiProbeResult. Idempotent.
+  void finish_reachability_probe();
+
+  bool is_probe_active() const { return _probe_active; }
+
   // --- Queries ---
 
   /// True while the radio is powered. Gates History export (contention).
@@ -128,6 +140,9 @@ private:
 
   // Written on the orchestrator task, read lock-free by History gating.
   std::atomic<bool> _radio_active{false};
+
+  bool _probe_active = false; // orchestrator-task single-writer
+  static constexpr uint32_t PROBE_TIMEOUT_MS = 15000;
 
   // Radio-idle deadline; orchestrator-task single-writer.
   uint32_t _radio_idle_deadline_ms = 0;

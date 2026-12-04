@@ -22,6 +22,8 @@ enum class EventType : uint8_t {
   GpsFixUpdate,         // payload: GpsData
   InputPress,           // payload: InputEventData
   ShakeDetected,        // payload: uint32_t shake_detected_ms (monotonic uptime)
+  MotionStateChanged,   // payload: uint8_t motion_state (MotionState), fork
+  WifiProbeResult,      // payload: bool wifi_probe_reachable, fork
 
   // --- System events ---
   InactivityTimeout, // no payload
@@ -121,6 +123,8 @@ struct Event {
     GpsData gps_data;                        // GpsFixUpdate (~68 bytes)
     InputEventData input;                    // InputPress (2 bytes)
     uint32_t shake_detected_ms;              // ShakeDetected
+    uint8_t motion_state;                    // MotionStateChanged (MotionState)
+    bool wifi_probe_reachable;               // WifiProbeResult
     OperatingMode mode_change;               // UserChangeMode (1 byte)
     WakeEventData wake;                      // WakeFromSleep (1 byte)
     bool gps_enabled;                        // UserToggleGps (1 byte)
