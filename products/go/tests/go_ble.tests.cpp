@@ -3329,8 +3329,7 @@ TEST_CASE("BLE: compute_ble_adv_name uses the serial tail") {
 // Fork: adaptive "x_" configuration keys
 // ---------------------------------------------------------------------------
 
-TEST_CASE("BLE: decode_config_write accepts adaptive integer and boolean keys",
-          "[ble][adaptive]") {
+TEST_CASE("BLE: decode_config_write accepts adaptive integer and boolean keys", "[ble][adaptive]") {
   uint8_t buf[64];
   GoSettings settings{};
 
@@ -3421,7 +3420,7 @@ TEST_CASE("BLE: x_get and x_status decode as commands", "[ble][adaptive]") {
     const auto result =
         BleService::decode_config_write(buf, cbor_encoder_get_buffer_size(&enc, buf), settings);
     CHECK(result.op == BleConfigOp::Command);
-    CHECK(result.cmd == (std::string(cmd) == "x_get" ? BleCommand::AdaptiveGet
-                                                      : BleCommand::AdaptiveStatus));
+    CHECK(result.cmd ==
+          (std::string(cmd) == "x_get" ? BleCommand::AdaptiveGet : BleCommand::AdaptiveStatus));
   }
 }

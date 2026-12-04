@@ -1,6 +1,8 @@
 # Storage Service
 
-Two-tier storage management for AirGradient Go. Maintains a temporary ring
+Two-tier storage management for AirGradient Go. In this fork, the orchestrator
+also writes automatic offline sessions through the route API; see
+[Adaptive Power](adaptive_power.md#offline-logging). Maintains a temporary ring
 buffer of sensor measurements for chart rendering (survives deep sleep) and a
 persistent binary log of GPS + sensor data for route tracking (survives
 power-off). Called synchronously by the orchestrator — no independent task.

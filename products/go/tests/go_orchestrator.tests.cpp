@@ -13378,7 +13378,6 @@ TEST_CASE("cloud LED indicator retains its current state when the update cannot 
   CHECK_FALSE(test_spy::ble_notify_config_called);
 }
 
-
 // ===========================================================================
 // Fork: adaptive power integration
 // ===========================================================================

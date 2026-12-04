@@ -1154,6 +1154,10 @@ receiver sleep deadline remains in force. See [GPS Service](gps_service.md#sleep
 
 ## Sensor Scheduling
 
+This fork can split the timer below into PM and other-group timers and scale
+them adaptively. With equal group intervals the behavior described here is
+unchanged; see [Adaptive Power](adaptive_power.md#scheduling).
+
 The orchestrator maintains a single regular timer (`_last_measurement_ms`).
 It uses `GoSettings::active_measure_interval_seconds()`: the shared normal
 preference in Portable/Stationary and the separate preference in Energy Saving.

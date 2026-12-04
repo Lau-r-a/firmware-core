@@ -118,8 +118,8 @@ TEST_CASE("adaptive settings: staging rejects out-of-range values", "[adaptive][
 TEST_CASE("scale_interval_ms: floors at 3 s, never below the base, caps at one hour",
           "[adaptive][policy]") {
   CHECK(scale_interval_ms(10000, 500) == 5000);
-  CHECK(scale_interval_ms(10000, 100) == 3000);     // 1 s floored to 3 s
-  CHECK(scale_interval_ms(2000, 100) == 2000);      // base below the floor is kept
+  CHECK(scale_interval_ms(10000, 100) == 3000);       // 1 s floored to 3 s
+  CHECK(scale_interval_ms(2000, 100) == 2000);        // base below the floor is kept
   CHECK(scale_interval_ms(1800000, 3000) == 3600000); // capped
   CHECK(scale_interval_ms(60000, 3000) == 180000);
 }
@@ -193,7 +193,7 @@ TEST_CASE("variance: a significant PM2.5 jump speeds up only the PM group, then 
   ctx.settings.variance_hold_s = 60;
   policy.configure(ctx);
 
-  CHECK_FALSE(policy.on_measurement(true, true, pm25(10.0f), 0)); // baseline
+  CHECK_FALSE(policy.on_measurement(true, true, pm25(10.0f), 0));    // baseline
   CHECK_FALSE(policy.on_measurement(true, true, pm25(12.0f), 1000)); // below 5 ug/m3
   REQUIRE(policy.on_measurement(true, false, pm25(40.0f), 2000));
   CHECK(policy.interval_ms(ScheduledGroup::Pm) == 15000);
@@ -281,8 +281,8 @@ TEST_CASE("policy: Stationary probe needs auto mode, stillness, saved Wi-Fi and 
 
   CHECK_FALSE(policy.should_probe_stationary(500000, false, false, true)); // still too short
   CHECK(policy.should_probe_stationary(601000, false, false, true));
-  CHECK_FALSE(policy.should_probe_stationary(601000, true, false, true));  // phone connected
-  CHECK_FALSE(policy.should_probe_stationary(601000, false, true, true));  // tracking
+  CHECK_FALSE(policy.should_probe_stationary(601000, true, false, true));   // phone connected
+  CHECK_FALSE(policy.should_probe_stationary(601000, false, true, true));   // tracking
   CHECK_FALSE(policy.should_probe_stationary(601000, false, false, false)); // nothing saved
 
   policy.on_motion(MotionState::Moving, 602000);

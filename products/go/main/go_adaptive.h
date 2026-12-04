@@ -32,23 +32,23 @@ class ConfigStore;
 /// drive persistence, validation, BLE encoding, and diagnostics. Booleans use
 /// 0/1. All adaptive behaviors default to off except offline logging.
 struct AdaptiveSettings {
-  int pm_interval_s = 0;        ///< PM (SPS30) interval; 0 = follow meas_int
-  int other_interval_s = 0;     ///< CO2/T/RH/pressure interval; 0 = follow meas_int
-  int offline_log = 1;          ///< Log route points while Portable has no phone
-  int motion = 0;               ///< Motion-adaptive intervals
-  int moving_pct = 50;          ///< Interval scale while moving (percent)
-  int still_pct = 300;          ///< Interval scale while still (percent)
-  int still_after_s = 60;       ///< Quiet time before the device counts as still
-  int motion_gps = 1;           ///< With motion on: GPS only while moving
-  int auto_mode = 0;            ///< Automatic Portable <-> Stationary switching
-  int auto_still_s = 600;       ///< Still time before probing for saved Wi-Fi
-  int auto_wifi_lost_s = 120;   ///< Wi-Fi outage before returning to Portable
-  int variance = 0;             ///< Variance-adaptive intervals
-  int variance_pct = 25;        ///< Interval scale after a significant change
-  int variance_hold_s = 120;    ///< How long the fast cadence is held
-  int pm25_delta = 5;           ///< Absolute PM2.5 change (ug/m3) counted as significant
-  int co2_delta = 50;           ///< Absolute CO2 change (ppm) counted as significant
-  int relative_pct = 20;        ///< Relative change (percent) counted as significant
+  int pm_interval_s = 0;      ///< PM (SPS30) interval; 0 = follow meas_int
+  int other_interval_s = 0;   ///< CO2/T/RH/pressure interval; 0 = follow meas_int
+  int offline_log = 1;        ///< Log route points while Portable has no phone
+  int motion = 0;             ///< Motion-adaptive intervals
+  int moving_pct = 50;        ///< Interval scale while moving (percent)
+  int still_pct = 300;        ///< Interval scale while still (percent)
+  int still_after_s = 60;     ///< Quiet time before the device counts as still
+  int motion_gps = 1;         ///< With motion on: GPS only while moving
+  int auto_mode = 0;          ///< Automatic Portable <-> Stationary switching
+  int auto_still_s = 600;     ///< Still time before probing for saved Wi-Fi
+  int auto_wifi_lost_s = 120; ///< Wi-Fi outage before returning to Portable
+  int variance = 0;           ///< Variance-adaptive intervals
+  int variance_pct = 25;      ///< Interval scale after a significant change
+  int variance_hold_s = 120;  ///< How long the fast cadence is held
+  int pm25_delta = 5;         ///< Absolute PM2.5 change (ug/m3) counted as significant
+  int co2_delta = 50;         ///< Absolute CO2 change (ppm) counted as significant
+  int relative_pct = 20;      ///< Relative change (percent) counted as significant
 
   bool equals(const AdaptiveSettings &other) const;
 };
@@ -142,8 +142,7 @@ public:
 
   /// Variance input from a completed scheduled measurement. Only the groups
   /// that were read are evaluated. Returns true when an interval changed.
-  bool on_measurement(bool pm_measured, bool other_measured, const MeasuresAGo &m,
-                      uint32_t now_ms);
+  bool on_measurement(bool pm_measured, bool other_measured, const MeasuresAGo &m, uint32_t now_ms);
   /// Expire variance holds. Returns true when an interval changed.
   bool tick(uint32_t now_ms);
 

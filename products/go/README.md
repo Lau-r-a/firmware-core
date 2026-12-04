@@ -3,6 +3,11 @@
 Firmware for the [AirGradient Go](https://www.airgradient.com/portable/)
 portable air quality monitor with GPS, e-paper display, BLE, and battery.
 
+> **Fork:** this branch adds opt-in battery features: separate PM and
+> CO2/climate intervals, offline logging while no phone is connected,
+> motion- and variance-adaptive intervals, and automatic
+> Portable/Stationary switching. See [Adaptive Power](docs/adaptive_power.md).
+
 ## Sensors
 
 - **PM** — Sensirion SPS30 (PM1.0, PM2.5, PM10 mass + particle counts)
@@ -50,6 +55,8 @@ and [USB command service](docs/serial_command_service.md), available before onbo
   history, provisioning, and OTA
 - [Local HTTP API](../../docs/local_http_api.md) — shared wire contract;
   [Go Local Server](docs/local_server.md) owns Go support, ranges, and policy
+- [Adaptive Power](docs/adaptive_power.md) — fork: per-group intervals, offline
+  logging, motion/variance adaptation, auto mode, and the `x_` BLE keys
 - [Hardware Test](docs/hardware_test.md) — on-device diagnostics;
   [Fuel-Gauge Learning](docs/fg_learning.md) describes the V1 factory routine
 - [Host-Test Workflow](../../tests/README.md) and [Go tests](tests) — automated verification

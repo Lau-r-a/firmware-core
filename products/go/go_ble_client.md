@@ -691,6 +691,11 @@ is applied. To change several settings, send one `set` per field.
 Deprecated keys (`"pm_int"`, `"other_int"`, `"disp_int"`) are accepted and
 silently ignored for backward compatibility. They do not modify any setting.
 
+This fork also accepts adaptive power keys prefixed `x_` and the `x_get` and
+`x_status` commands. They follow the same single-field rule, never appear in
+the Read snapshot, and produce deltas only after an `x_` write. See
+[Adaptive Power](docs/adaptive_power.md#configuration).
+
 #### Config Key Types for Writes
 
 | Key | Expected Type | Notes |

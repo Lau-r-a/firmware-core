@@ -750,7 +750,8 @@ void Orchestrator::reschedule_sensor_timer(const GoSettings &previous_settings) 
 }
 
 void Orchestrator::reconcile_pm_power() {
-  if (_mode != OperatingMode::Offline && _svc.power_service.should_sleep_pm_sensor(pm_interval_ms())) {
+  if (_mode != OperatingMode::Offline &&
+      _svc.power_service.should_sleep_pm_sensor(pm_interval_ms())) {
     if (!_measurement_pending && !_refresh_pending && !_periph.active &&
         _pm_state == PmState::Ready) {
       _svc.sensor_producer.request_pm_sleep();
@@ -786,7 +787,8 @@ uint32_t Orchestrator::other_interval_ms() const {
 void Orchestrator::refresh_adaptive_context(bool reset_baselines) {
   const AdaptiveContext ctx = adaptive_context();
   const bool motion_was_on = _adaptive.context().settings.motion != 0 && _adaptive.adaptive_mode();
-  const uint32_t still_after_was = static_cast<uint32_t>(_adaptive.context().settings.still_after_s);
+  const uint32_t still_after_was =
+      static_cast<uint32_t>(_adaptive.context().settings.still_after_s);
   const bool gps_was_active = is_gps_active();
   _adaptive.configure(ctx);
   const bool motion_on = _adaptive.context().settings.motion != 0 && _adaptive.adaptive_mode();
@@ -937,7 +939,8 @@ void Orchestrator::check_auto_mode(uint32_t now) {
   _auto_last_check_ms = now;
 
   if (_mode == OperatingMode::Portable) {
-    const bool due_probe = !_auto_probe_started || (now - _auto_last_probe_ms) >= AUTO_PROBE_RETRY_MS;
+    const bool due_probe =
+        !_auto_probe_started || (now - _auto_last_probe_ms) >= AUTO_PROBE_RETRY_MS;
     if (due_probe && !_svc.portable_provisioner.is_probe_active() &&
         _adaptive.should_probe_stationary(now, _svc.ble_service.is_connected(),
                                           tracking_session_active(_tracking_state),

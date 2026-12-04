@@ -112,11 +112,10 @@ void print_adaptive_settings(const AdaptiveSettings &settings) {
           "intervals pm=%d other=%d (0=meas_int); offline_log=%d; motion=%d moving=%d%% "
           "still=%d%% still_after=%ds gps=%d; auto=%d still=%ds wifi_lost=%ds; variance=%d "
           "fast=%d%% hold=%ds pm25_d=%d co2_d=%d rel=%d%%",
-          settings.pm_interval_s, settings.other_interval_s, settings.offline_log,
-          settings.motion, settings.moving_pct, settings.still_pct, settings.still_after_s,
-          settings.motion_gps, settings.auto_mode, settings.auto_still_s,
-          settings.auto_wifi_lost_s, settings.variance, settings.variance_pct,
-          settings.variance_hold_s, settings.pm25_delta, settings.co2_delta,
+          settings.pm_interval_s, settings.other_interval_s, settings.offline_log, settings.motion,
+          settings.moving_pct, settings.still_pct, settings.still_after_s, settings.motion_gps,
+          settings.auto_mode, settings.auto_still_s, settings.auto_wifi_lost_s, settings.variance,
+          settings.variance_pct, settings.variance_hold_s, settings.pm25_delta, settings.co2_delta,
           settings.relative_pct);
 }
 
@@ -334,5 +333,6 @@ bool AdaptivePolicy::should_return_portable(uint32_t now_ms, uint32_t wifi_down_
   if (wifi_down_since_ms == 0) {
     return false;
   }
-  return (now_ms - wifi_down_since_ms) >= static_cast<uint32_t>(_ctx.settings.auto_wifi_lost_s) * 1000;
+  return (now_ms - wifi_down_since_ms) >=
+         static_cast<uint32_t>(_ctx.settings.auto_wifi_lost_s) * 1000;
 }

@@ -1,6 +1,8 @@
 # Accelerometer Service
 
-`AccelService` owns accelerometer access on a dedicated RTOS worker. On V1,
+`AccelService` owns accelerometer access on a dedicated RTOS worker. This fork
+also polls it for moving/still classification when motion adaptation is
+enabled; see [Adaptive Power](adaptive_power.md#motion). On V1,
 a motion interrupt starts a short capture that classifies side-to-side shakes and posts `ShakeDetected`. The orchestrator decides whether to accept
 the gesture, beep, and refresh measurements. Accelerometer wake from deep sleep
 is not implemented. V2 supports Hardware Test only, with no background motion

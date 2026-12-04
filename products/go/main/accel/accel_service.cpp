@@ -158,8 +158,8 @@ void AccelService::process_command(Command command) {
     _next_motion_poll_ms = static_cast<uint32_t>(RTOS::get_time_ms());
     _motion_enabled = enable;
     const bool ok = apply_motion_power();
-    AG_LOGI(TAG, "motion monitoring %s (still after %" PRIu32 " ms) ok=%d",
-            enable ? "on" : "off", _motion_still_after_ms.load(), ok);
+    AG_LOGI(TAG, "motion monitoring %s (still after %" PRIu32 " ms) ok=%d", enable ? "on" : "off",
+            _motion_still_after_ms.load(), ok);
     return;
   }
   case Command::BeginTest: {
