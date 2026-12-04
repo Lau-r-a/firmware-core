@@ -576,6 +576,10 @@ public:
   static uint32_t pm_interval_ms(const Orchestrator &o) { return o.pm_interval_ms(); }
   static uint32_t other_interval_ms(const Orchestrator &o) { return o.other_interval_ms(); }
   static void refresh_adaptive(Orchestrator &o) { o.refresh_adaptive_context(true); }
+  static void prepare_pm(Orchestrator &o) { o.prepare_pm(); }
+  static void set_last_pm_measurement_ms(Orchestrator &o, uint32_t v) {
+    o._last_pm_measurement_ms = v;
+  }
   static bool auto_lock_allowed(const Orchestrator &o) { return o.auto_lock_allowed(); }
   static uint32_t compute_queue_timeout_ms(const Orchestrator &o) {
     return o.compute_queue_timeout_ms();
@@ -13702,4 +13706,31 @@ TEST_CASE("Fork: auto mode never probes while a phone is connected",
   now_ms = 120000;
   A::check_timers(orch);
   CHECK(test_spy::portable_probe_start_count == 0);
+}
+
+TEST_CASE("Fork: a split schedule does not spin while a due PM read warms up",
+          "[Orchestrator][adaptive][timers]") {
+  TestFixture f;
+  f.settings.measure_interval_seconds = 10;
+  f.settings.adaptive.pm_interval_s = 60;
+  f.settings.adaptive.offline_log = 0;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 0;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  A::refresh_adaptive(orch);
+  A::set_last_measurement_ms(orch, 50000); // other group read at 50 s
+  A::set_last_pm_measurement_ms(orch, 0);  // PM due at 60 s
+  A::sensor_asleep(orch);
+  A::prepare_pm(orch); // PM is due and warming up: Preparing, not Ready
+
+  now_ms = 60000; // both groups due
+  test_spy::measurement_requested = false;
+  A::check_timers(orch);
+  CHECK_FALSE(test_spy::measurement_requested); // the other group waits for PM
+  CHECK(A::compute_queue_timeout_ms(orch) > 0); // and the loop does not spin
+
+  now_ms = 70000; // the other group starves after one extra interval
+  A::check_timers(orch);
+  REQUIRE(test_spy::measurement_requested);
+  CHECK(test_spy::last_groups == (SensorGroup::Other | SensorGroup::TvocNox));
 }

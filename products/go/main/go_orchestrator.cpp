@@ -449,7 +449,11 @@ uint32_t Orchestrator::compute_queue_timeout_ms() const {
         next = std::min(next, (_last_pm_measurement_ms + pm_interval) - now);
         next = std::min(next, (_last_measurement_ms + other_interval) - now);
       } else if (split_schedule()) {
-        next = std::min(next, (_last_measurement_ms + other_interval) - now);
+        // A due other group waits for a due, warming PM (PmPrepared wakes the
+        // loop) until it starves; never wake for a read that will not start.
+        const bool pm_due = (now - _last_pm_measurement_ms) >= pm_interval;
+        const uint32_t other_wait = pm_due ? 2u * other_interval : other_interval;
+        next = std::min(next, (_last_measurement_ms + other_wait) - now);
       }
     }
 
