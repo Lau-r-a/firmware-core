@@ -443,6 +443,32 @@ target_link_libraries(go_settings_tests PRIVATE
 catch_discover_tests(go_settings_tests)
 
 # ---------------------------------------------------------------------------
+# go_adaptive tests (fork: adaptive power policy and motion classifier)
+# ---------------------------------------------------------------------------
+
+add_executable(go_adaptive_tests
+    go_adaptive.tests.cpp
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/go_adaptive.cpp"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel/motion_detector.cpp"
+)
+
+target_include_directories(go_adaptive_tests PRIVATE
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main"
+    "${AIRGRADIENT_REPO_ROOT}/products/go/main/accel"
+    "${AIRGRADIENT_REPO_ROOT}/components/airgradient-common/include"
+    "${AIRGRADIENT_REPO_ROOT}/components/airgradient-config/hal"
+    "${AIRGRADIENT_REPO_ROOT}/components/airgradient-wifi"
+)
+
+target_compile_definitions(go_adaptive_tests PRIVATE TEST_HOST)
+
+target_link_libraries(go_adaptive_tests PRIVATE
+    Catch2::Catch2WithMain
+)
+
+catch_discover_tests(go_adaptive_tests)
+
+# ---------------------------------------------------------------------------
 # go_wifi tests — real WifiManager linked against a fake WifiHal
 # ---------------------------------------------------------------------------
 

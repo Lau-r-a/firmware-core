@@ -571,6 +571,11 @@ class OrchestratorTestAccess {
 public:
   static void dispatch(Orchestrator &o, const Event &evt) { o.dispatch(evt); }
   static void check_timers(Orchestrator &o) { o.check_timers(); }
+  // Fork: adaptive power accessors.
+  static uint32_t offline_session_id(const Orchestrator &o) { return o._offline_session_id; }
+  static uint32_t pm_interval_ms(const Orchestrator &o) { return o.pm_interval_ms(); }
+  static uint32_t other_interval_ms(const Orchestrator &o) { return o.other_interval_ms(); }
+  static void refresh_adaptive(Orchestrator &o) { o.refresh_adaptive_context(true); }
   static bool auto_lock_allowed(const Orchestrator &o) { return o.auto_lock_allowed(); }
   static uint32_t compute_queue_timeout_ms(const Orchestrator &o) {
     return o.compute_queue_timeout_ms();
@@ -13371,4 +13376,331 @@ TEST_CASE("cloud LED indicator retains its current state when the update cannot 
   CHECK(test_spy::led_back_update_co2_count == 0);
   CHECK(test_spy::led_back_update_aqi_count == 0);
   CHECK_FALSE(test_spy::ble_notify_config_called);
+}
+
+
+// ===========================================================================
+// Fork: adaptive power integration
+// ===========================================================================
+
+namespace test_spy {
+extern uint32_t portable_probe_start_count;
+extern uint32_t portable_probe_finish_count;
+extern uint32_t ble_adaptive_status_count;
+} // namespace test_spy
+
+namespace {
+Event motion_event(MotionState state) {
+  Event evt{};
+  evt.type = EventType::MotionStateChanged;
+  evt.motion_state = static_cast<uint8_t>(state);
+  return evt;
+}
+
+Event ble_event(EventType type) {
+  Event evt{};
+  evt.type = type;
+  return evt;
+}
+} // namespace
+
+TEST_CASE("Fork: equal group intervals keep the stock combined read",
+          "[Orchestrator][adaptive][timers]") {
+  TestFixture f;
+  f.settings.measure_interval_seconds = 10;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 0;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  A::refresh_adaptive(orch);
+  A::sensor_ready(orch);
+  A::set_last_measurement_ms(orch, 0);
+
+  now_ms = 10000;
+  test_spy::measurement_requested = false;
+  A::check_timers(orch);
+  REQUIRE(test_spy::measurement_requested);
+  CHECK(test_spy::last_groups == SensorGroup::All);
+}
+
+TEST_CASE("Fork: a longer PM interval reads the other group alone and pre-wakes PM",
+          "[Orchestrator][adaptive][timers]") {
+  PmSleepFixture f; // PM power pin configured, so long PM intervals sleep the sensor
+  f.settings.measure_interval_seconds = 10;
+  f.settings.adaptive.pm_interval_s = 60;
+  f.settings.adaptive.offline_log = 0;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 0;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  A::refresh_adaptive(orch);
+  REQUIRE(A::pm_interval_ms(orch) == 60000);
+  REQUIRE(A::other_interval_ms(orch) == 10000);
+  A::sensor_ready(orch);
+  A::set_last_measurement_ms(orch, 0);
+
+  now_ms = 10000;
+  test_spy::measurement_requested = false;
+  A::check_timers(orch);
+  REQUIRE(test_spy::measurement_requested);
+  CHECK(test_spy::last_groups == (SensorGroup::Other | SensorGroup::TvocNox));
+
+  // PM sleeps between its long-interval reads.
+  A::sensor_asleep(orch);
+  MeasuresAGo data{};
+  data.co2.co2 = 600;
+  A::on_sensor_data(orch, data);
+
+  for (now_ms = 20000; now_ms <= 40000; now_ms += 10000) {
+    test_spy::measurement_requested = false;
+    A::check_timers(orch);
+    REQUIRE(test_spy::measurement_requested);
+    CHECK(test_spy::last_groups == (SensorGroup::Other | SensorGroup::TvocNox));
+    A::on_sensor_data(orch, data);
+  }
+
+  test_spy::prepare_requested = false;
+  now_ms = 49000;
+  A::check_timers(orch);
+  CHECK_FALSE(test_spy::prepare_requested);
+  now_ms = 50000; // 60 s deadline minus the 10 s warmup
+  A::check_timers(orch);
+  CHECK(test_spy::prepare_requested);
+
+  A::sensor_ready(orch);
+  now_ms = 60000;
+  test_spy::measurement_requested = false;
+  A::check_timers(orch);
+  REQUIRE(test_spy::measurement_requested);
+  CHECK(test_spy::last_groups == SensorGroup::All);
+}
+
+TEST_CASE("Fork: an other-group-only result keeps the previous PM reading",
+          "[Orchestrator][adaptive][events]") {
+  TestFixture f;
+  f.settings.measure_interval_seconds = 10;
+  f.settings.adaptive.pm_interval_s = 300;
+  f.settings.adaptive.offline_log = 0;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 0;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  A::refresh_adaptive(orch);
+
+  MeasuresAGo first{};
+  first.pm_a.pm_25 = 12.0f;
+  first.co2.co2 = 500;
+  A::on_sensor_data(orch, first); // initial combined read
+
+  A::sensor_ready(orch);
+  A::set_last_measurement_ms(orch, 0);
+  now_ms = 10000;
+  A::check_timers(orch);
+  REQUIRE(test_spy::last_groups == (SensorGroup::Other | SensorGroup::TvocNox));
+
+  MeasuresAGo second{};
+  second.pm_a.pm_25 = 99.0f; // not requested, must be ignored
+  second.co2.co2 = 700;
+  A::on_sensor_data(orch, second);
+  CHECK(A::raw_measures(orch).pm_a.pm_25 == 12.0f);
+  CHECK(A::raw_measures(orch).co2.co2 == 700);
+}
+
+TEST_CASE("Fork: offline log records without a phone and closes when the phone connects",
+          "[Orchestrator][adaptive][offline_log]") {
+  TestFixture f;
+  test_spy::route_file_open = false;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 1000;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  test_spy::ble_connected = false;
+
+  MeasuresAGo data{};
+  data.co2.co2 = 450;
+  A::on_sensor_data(orch, data);
+  CHECK(test_spy::route_started);
+  CHECK(test_spy::route_point_appended);
+  const uint32_t session = A::offline_session_id(orch);
+  REQUIRE(session != 0);
+  CHECK(A::tracking_state(orch) == TrackingState::Idle); // not a user session
+
+  test_spy::route_ended = false;
+  test_spy::ble_connected = true;
+  A::dispatch(orch, ble_event(EventType::BleConnected));
+  CHECK(test_spy::route_ended);
+  CHECK(A::offline_session_id(orch) == 0);
+
+  // A phone-connected reading is not logged offline.
+  test_spy::route_point_appended = false;
+  A::on_sensor_data(orch, data);
+  CHECK_FALSE(test_spy::route_point_appended);
+
+  // Reconnecting within the window resumes the same session.
+  test_spy::existing_route_session_ids.insert(session);
+  test_spy::ble_connected = false;
+  test_spy::route_started = false;
+  test_spy::route_resumed = false;
+  now_ms += 60000;
+  A::on_sensor_data(orch, data);
+  CHECK(test_spy::route_resumed);
+  CHECK_FALSE(test_spy::route_started);
+  CHECK(A::offline_session_id(orch) == session);
+}
+
+TEST_CASE("Fork: offline log starts a new session after the resume window",
+          "[Orchestrator][adaptive][offline_log]") {
+  TestFixture f;
+  test_spy::route_file_open = false;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 1000;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  test_spy::ble_connected = false;
+  A::on_sensor_data(orch, MeasuresAGo{});
+  const uint32_t first = A::offline_session_id(orch);
+  REQUIRE(first != 0);
+  test_spy::ble_connected = true;
+  A::dispatch(orch, ble_event(EventType::BleConnected));
+
+  test_spy::ble_connected = false;
+  test_spy::route_started = false;
+  now_ms += OFFLINE_SESSION_RESUME_WINDOW_MS + 1;
+  A::on_sensor_data(orch, MeasuresAGo{});
+  CHECK(test_spy::route_started);
+  CHECK(A::offline_session_id(orch) != 0);
+}
+
+TEST_CASE("Fork: a user tracking session replaces the offline log",
+          "[Orchestrator][adaptive][offline_log][tracking]") {
+  TestFixture f;
+  test_spy::route_file_open = false;
+  auto orch = f.make_orchestrator();
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).RETURN(5000);
+  test_spy::ble_connected = false;
+  A::on_sensor_data(orch, MeasuresAGo{});
+  const uint32_t offline = A::offline_session_id(orch);
+  REQUIRE(offline != 0);
+
+  test_spy::route_ended = false;
+  REQUIRE(A::start_tracking(orch));
+  CHECK(test_spy::route_ended);
+  CHECK(A::offline_session_id(orch) == 0);
+  CHECK(A::tracking_session_id(orch) != offline);
+
+  // Tracking points go to the user's route, not a new offline session.
+  A::on_sensor_data(orch, MeasuresAGo{});
+  CHECK(A::offline_session_id(orch) == 0);
+}
+
+TEST_CASE("Fork: motion scales intervals and gates GPS when enabled",
+          "[Orchestrator][adaptive][motion][gps]") {
+  TestFixture f;
+  f.settings.measure_interval_seconds = 60;
+  f.settings.gps_mode = GpsMode::AlwaysOn;
+  f.settings.adaptive.motion = 1;
+  f.settings.adaptive.offline_log = 0;
+  auto orch = f.make_orchestrator();
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).RETURN(1000);
+  A::refresh_adaptive(orch);
+  REQUIRE(A::is_gps_active(orch)); // unknown motion keeps the setting
+
+  test_spy::gps_sleeping_start_count = 0;
+  A::dispatch(orch, motion_event(MotionState::Still));
+  CHECK(A::pm_interval_ms(orch) == 180000);
+  CHECK_FALSE(A::is_gps_active(orch));
+  CHECK(test_spy::gps_sleeping_start_count == 1);
+
+  test_spy::gps_start_count = 0;
+  A::dispatch(orch, motion_event(MotionState::Moving));
+  CHECK(A::pm_interval_ms(orch) == 30000);
+  CHECK(A::other_interval_ms(orch) == 30000);
+  CHECK(A::is_gps_active(orch));
+  CHECK(test_spy::gps_start_count == 1);
+}
+
+TEST_CASE("Fork: motion is ignored while the feature is off", "[Orchestrator][adaptive][motion]") {
+  TestFixture f;
+  f.settings.measure_interval_seconds = 60;
+  f.settings.gps_mode = GpsMode::AlwaysOn;
+  auto orch = f.make_orchestrator();
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).RETURN(1000);
+  A::refresh_adaptive(orch);
+  A::dispatch(orch, motion_event(MotionState::Still));
+  CHECK(A::pm_interval_ms(orch) == 60000);
+  CHECK(A::is_gps_active(orch));
+}
+
+TEST_CASE("Fork: auto mode probes saved Wi-Fi after stillness and enters Stationary",
+          "[Orchestrator][adaptive][auto]") {
+  TestFixture f;
+  f.settings.adaptive.motion = 1;
+  f.settings.adaptive.auto_mode = 1;
+  f.settings.adaptive.auto_still_s = 60;
+  f.settings.adaptive.offline_log = 0;
+  auto orch = f.make_orchestrator();
+  CP2_ALLOW_CONFIG_WRITES(f);
+  uint32_t now_ms = 1000;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  A::refresh_adaptive(orch);
+  test_spy::wifi_has_saved_networks = true;
+  test_spy::ble_connected = false;
+
+  A::dispatch(orch, motion_event(MotionState::Still));
+  now_ms = 30000;
+  A::check_timers(orch);
+  CHECK(test_spy::portable_probe_start_count == 0);
+
+  now_ms = 62000;
+  A::check_timers(orch);
+  REQUIRE(test_spy::portable_probe_start_count == 1);
+
+  Event result{};
+  result.type = EventType::WifiProbeResult;
+  result.wifi_probe_reachable = true;
+  A::dispatch(orch, result);
+  CHECK(test_spy::portable_probe_finish_count >= 1);
+  CHECK(A::mode(orch) == OperatingMode::Stationary);
+  CHECK(test_spy::wifi_connect_saved_called);
+}
+
+TEST_CASE("Fork: auto mode stays Portable when the probe finds no saved network",
+          "[Orchestrator][adaptive][auto]") {
+  TestFixture f;
+  f.settings.adaptive.motion = 1;
+  f.settings.adaptive.auto_mode = 1;
+  f.settings.adaptive.auto_still_s = 60;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 1000;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  A::refresh_adaptive(orch);
+  test_spy::wifi_has_saved_networks = true;
+  A::dispatch(orch, motion_event(MotionState::Still));
+  now_ms = 62000;
+  A::check_timers(orch);
+  REQUIRE(test_spy::portable_probe_start_count == 1);
+
+  Event result{};
+  result.type = EventType::WifiProbeResult;
+  result.wifi_probe_reachable = false;
+  A::dispatch(orch, result);
+  CHECK(A::mode(orch) == OperatingMode::Portable);
+
+  // No immediate retry; the next probe waits for the retry interval.
+  now_ms = 70000;
+  A::check_timers(orch);
+  CHECK(test_spy::portable_probe_start_count == 1);
+}
+
+TEST_CASE("Fork: auto mode never probes while a phone is connected",
+          "[Orchestrator][adaptive][auto]") {
+  TestFixture f;
+  f.settings.adaptive.motion = 1;
+  f.settings.adaptive.auto_mode = 1;
+  f.settings.adaptive.auto_still_s = 60;
+  auto orch = f.make_orchestrator();
+  uint32_t now_ms = 1000;
+  ALLOW_CALL(f.mock_rtos, get_time_ms_impl()).LR_RETURN(now_ms);
+  A::refresh_adaptive(orch);
+  test_spy::wifi_has_saved_networks = true;
+  test_spy::ble_connected = true;
+  A::dispatch(orch, motion_event(MotionState::Still));
+  now_ms = 120000;
+  A::check_timers(orch);
+  CHECK(test_spy::portable_probe_start_count == 0);
 }

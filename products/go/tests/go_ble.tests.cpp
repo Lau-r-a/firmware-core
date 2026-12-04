@@ -3324,3 +3324,104 @@ TEST_CASE("BLE: compute_ble_adv_name uses the serial tail") {
   compute_ble_adv_name(nullptr, name, sizeof(name));
   CHECK(std::string(name) == "AirGradient Go 0000");
 }
+
+// ---------------------------------------------------------------------------
+// Fork: adaptive "x_" configuration keys
+// ---------------------------------------------------------------------------
+
+TEST_CASE("BLE: decode_config_write accepts adaptive integer and boolean keys",
+          "[ble][adaptive]") {
+  uint8_t buf[64];
+  GoSettings settings{};
+
+  size_t len = encode_set_uint(buf, sizeof(buf), "x_pm_int", 300);
+  auto result = BleService::decode_config_write(buf, len, settings);
+  CHECK(result.op == BleConfigOp::Set);
+  CHECK_FALSE(result.has_unknown_keys);
+  CHECK_FALSE(result.has_invalid_config_values);
+  CHECK(result.adaptive_key);
+  CHECK(result.recognized_config_key_count == 1);
+  CHECK(settings.adaptive.pm_interval_s == 300);
+
+  CborEncoder enc;
+  cbor_encoder_init(&enc, buf, sizeof(buf), 0);
+  CborEncoder map;
+  cbor_encoder_create_map(&enc, &map, 2);
+  cbor_encode_text_stringz(&map, "op");
+  cbor_encode_text_stringz(&map, "set");
+  cbor_encode_text_stringz(&map, "x_mot");
+  cbor_encode_boolean(&map, true);
+  cbor_encoder_close_container(&enc, &map);
+  len = cbor_encoder_get_buffer_size(&enc, buf);
+  result = BleService::decode_config_write(buf, len, settings);
+  CHECK_FALSE(result.has_invalid_config_values);
+  CHECK(settings.adaptive.motion == 1);
+}
+
+TEST_CASE("BLE: decode_config_write rejects out-of-range adaptive values", "[ble][adaptive]") {
+  uint8_t buf[64];
+  GoSettings settings{};
+  const size_t len = encode_set_uint(buf, sizeof(buf), "x_mov_pct", 500);
+  const auto result = BleService::decode_config_write(buf, len, settings);
+  CHECK(result.has_invalid_config_values);
+  CHECK(settings.adaptive.moving_pct == AdaptiveSettings{}.moving_pct);
+}
+
+TEST_CASE("BLE: unknown x_ keys are still unknown", "[ble][adaptive]") {
+  uint8_t buf[64];
+  GoSettings settings{};
+  const size_t len = encode_set_uint(buf, sizeof(buf), "x_nope", 1);
+  const auto result = BleService::decode_config_write(buf, len, settings);
+  CHECK(result.has_unknown_keys);
+  CHECK_FALSE(result.adaptive_key);
+}
+
+TEST_CASE("BLE: adaptive changes appear in the config delta, not the stock snapshot",
+          "[ble][adaptive]") {
+  StorageService storage(*null_cache_ptr, *null_nand_ptr);
+  BleService svc(nullptr, storage, default_ble_server);
+  GoSettings previous{};
+  GoSettings settings{};
+  settings.adaptive.other_interval_s = 30;
+
+  uint8_t buf[512];
+  size_t len = BleServiceTestAccess::encode_config_delta(svc, buf, sizeof(buf), previous, settings);
+  REQUIRE(len > 0);
+  CborParser parser;
+  CborValue root;
+  REQUIRE(cbor_parser_init(buf, len, 0, &parser, &root) == CborNoError);
+  CborValue value;
+  REQUIRE(cbor_value_map_find_value(&root, "x_oth_int", &value) == CborNoError);
+  int v = 0;
+  REQUIRE(cbor_value_get_int(&value, &v) == CborNoError);
+  CHECK(v == 30);
+
+  // The app-facing full snapshot keeps its stock key set.
+  len = BleServiceTestAccess::encode_config(svc, buf, sizeof(buf), settings);
+  REQUIRE(len > 0);
+  REQUIRE(cbor_parser_init(buf, len, 0, &parser, &root) == CborNoError);
+  REQUIRE(cbor_value_map_find_value(&root, "x_oth_int", &value) == CborNoError);
+  CHECK(cbor_value_get_type(&value) == CborInvalidType);
+}
+
+TEST_CASE("BLE: x_get and x_status decode as commands", "[ble][adaptive]") {
+  for (const char *cmd : {"x_get", "x_status"}) {
+    CAPTURE(cmd);
+    uint8_t buf[64];
+    CborEncoder enc;
+    cbor_encoder_init(&enc, buf, sizeof(buf), 0);
+    CborEncoder map;
+    cbor_encoder_create_map(&enc, &map, 2);
+    cbor_encode_text_stringz(&map, "op");
+    cbor_encode_text_stringz(&map, "cmd");
+    cbor_encode_text_stringz(&map, "cmd");
+    cbor_encode_text_stringz(&map, cmd);
+    cbor_encoder_close_container(&enc, &map);
+    GoSettings settings{};
+    const auto result =
+        BleService::decode_config_write(buf, cbor_encoder_get_buffer_size(&enc, buf), settings);
+    CHECK(result.op == BleConfigOp::Command);
+    CHECK(result.cmd == (std::string(cmd) == "x_get" ? BleCommand::AdaptiveGet
+                                                      : BleCommand::AdaptiveStatus));
+  }
+}

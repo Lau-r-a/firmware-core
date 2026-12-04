@@ -1490,3 +1490,91 @@ TEST_CASE("explicit connect leaves the saved-network store untouched", "[wifi-ma
   REQUIRE(mgr.list_networks(out, WIFI_MAX_SAVED_NETWORKS) == 1);
   REQUIRE(std::string(out[0]) == "Saved");
 }
+
+// ---------------------------------------------------------------------------
+// Probe scans (fork: background reachability checks)
+// ---------------------------------------------------------------------------
+
+namespace {
+WifiScanEntry scan_entry(const char *ssid) {
+  WifiScanEntry e{};
+  std::strncpy(e.ssid, ssid, sizeof(e.ssid) - 1);
+  e.rssi = -60;
+  return e;
+}
+} // namespace
+
+TEST_CASE("probe scan delivers results only to its one-shot callback", "[wifi-manager][scan]") {
+  FakeWifiHal hal;
+  FakeConfigStore backend;
+  WifiManager mgr(hal, backend);
+  REQUIRE(mgr.add_network("Home", "password1") == WifiStatus::Ok);
+  mgr.set_mode(WifiMode::Sta);
+
+  int product_calls = 0;
+  mgr.set_on_scan_complete([&](const WifiScanEntry *, uint16_t) { ++product_calls; });
+  int probe_calls = 0;
+  bool reachable = false;
+  REQUIRE(mgr.start_probe_scan([&](const WifiScanEntry *r, uint16_t c) {
+    ++probe_calls;
+    reachable = mgr.any_saved_network_visible(r, c);
+  }) == WifiStatus::Ok);
+
+  const WifiScanEntry entries[] = {scan_entry("Cafe"), scan_entry("Home")};
+  hal.scan_complete_cb(entries, 2);
+  CHECK(probe_calls == 1);
+  CHECK(reachable);
+  CHECK(product_calls == 0);
+
+  // The probe callback is one-shot; the next scan goes to the product again.
+  REQUIRE(mgr.start_scan() == WifiStatus::Ok);
+  hal.scan_complete_cb(entries, 2);
+  CHECK(probe_calls == 1);
+  CHECK(product_calls == 1);
+}
+
+TEST_CASE("probe scan fails cleanly when scanning is not allowed", "[wifi-manager][scan]") {
+  FakeWifiHal hal;
+  FakeConfigStore backend;
+  WifiManager mgr(hal, backend);
+  int probe_calls = 0;
+  CHECK(mgr.start_probe_scan([&](const WifiScanEntry *, uint16_t) { ++probe_calls; }) ==
+        WifiStatus::InvalidState); // radio off
+  CHECK(mgr.start_probe_scan(nullptr) == WifiStatus::InvalidArgument);
+
+  mgr.set_mode(WifiMode::Sta);
+  int product_calls = 0;
+  mgr.set_on_scan_complete([&](const WifiScanEntry *, uint16_t) { ++product_calls; });
+  REQUIRE(mgr.start_scan() == WifiStatus::Ok);
+  const WifiScanEntry entries[] = {scan_entry("Home")};
+  hal.scan_complete_cb(entries, 1);
+  CHECK(probe_calls == 0); // failed probe left no callback behind
+  CHECK(product_calls == 1);
+}
+
+TEST_CASE("cancel_probe_scan drops a pending probe result", "[wifi-manager][scan]") {
+  FakeWifiHal hal;
+  FakeConfigStore backend;
+  WifiManager mgr(hal, backend);
+  mgr.set_mode(WifiMode::Sta);
+  int probe_calls = 0;
+  REQUIRE(mgr.start_probe_scan([&](const WifiScanEntry *, uint16_t) { ++probe_calls; }) ==
+          WifiStatus::Ok);
+  mgr.cancel_probe_scan();
+  const WifiScanEntry entries[] = {scan_entry("Home")};
+  hal.scan_complete_cb(entries, 1);
+  CHECK(probe_calls == 0);
+}
+
+TEST_CASE("any_saved_network_visible matches saved SSIDs exactly", "[wifi-manager][scan]") {
+  FakeWifiHal hal;
+  FakeConfigStore backend;
+  WifiManager mgr(hal, backend);
+  const WifiScanEntry entries[] = {scan_entry("Home-5G"), scan_entry("Office")};
+  CHECK_FALSE(mgr.any_saved_network_visible(entries, 2)); // nothing saved
+  REQUIRE(mgr.add_network("Home", "password1") == WifiStatus::Ok);
+  CHECK_FALSE(mgr.any_saved_network_visible(entries, 2));
+  REQUIRE(mgr.add_network("Office", "password2") == WifiStatus::Ok);
+  CHECK(mgr.any_saved_network_visible(entries, 2));
+  CHECK_FALSE(mgr.any_saved_network_visible(nullptr, 0));
+}
